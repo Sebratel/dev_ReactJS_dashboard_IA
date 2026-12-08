@@ -25,6 +25,7 @@ import { listLakehouseSources, sourceKey as lakehouseSourceKey, readModeOf } fro
 import { fieldDictionaryMap, DATA_TYPE_KIND } from './fieldDictionary.mjs'
 import { parseExpression, evaluateExpression } from './measureExpr.mjs'
 import { isDirectSource } from './datahubQuery.mjs'
+import { DatahubAccessError } from './datahubCatalog.mjs'
 import {
   runDirectWidgetQuery, runDirectFieldValues, directSourceDef, directSemiJoinKeys, directMeasureValue,
 } from './directWidgetQuery.mjs'
@@ -258,15 +259,18 @@ export async function listSourceDefs(folderId, accessToken) {
     .map(([id, rows]) => withDictionary(inferSourceDef(id, rows ?? [], titles.get(id))))
   // Falhando (Data Hub fora do ar, token revogado), a fonte direta aparece
   // sem campos em vez de derrubar a lista inteira — igual às planilhas.
+  // Fonte de acesso de quem vê que a pessoa não lê no Data Hub simplesmente
+  // não aparece: para ela, o conjunto não existe.
   const directDefs = await Promise.all(direct.filter(allowedHere).map(async (key) => {
     try {
       return withDictionary(await directSourceDef(key, titles.get(key)))
     } catch (e) {
+      if (e instanceof DatahubAccessError) return null
       logger.warn(`[leitura direta] ${key}: ${e.message}`)
       return { key, label: titles.get(key) ?? key, fields: [], direct: true, error: e.message }
     }
   }))
-  return [...copied, ...directDefs]
+  return [...copied, ...directDefs.filter(Boolean)]
 }
 
 export function assertField(sourceDef, field) {

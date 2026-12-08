@@ -2,6 +2,12 @@
 // Fontes do Data Hub (lakehouse_sebratel) — a fonte de dados PRINCIPAL do
 // Builder, ao lado das planilhas do Google (server/sheetSources.mjs).
 //
+// DESDE 08/12/2026 o jeito recomendado é o ACESSO DE QUEM VÊ (`auth: 'user'`,
+// ver authOf): a pessoa escolhe o conjunto no catálogo do Data Hub, sem token
+// nem endereço, e cada leitura vai lá em nome de quem está logado
+// (datahubCatalog.mjs). O cadastro por token, descrito abaixo, continua
+// valendo para as fontes que já existem.
+//
 // O lakehouse é o BARRAMENTO: cadastra-se aqui um `dataset` já publicado lá
 // mais um token de acesso próprio, e este projeto só consome a API pública de
 // leitura — nada é escrito no lakehouse, e nenhuma credencial de banco é
@@ -94,8 +100,22 @@ export const READ_MODES = ['direct', 'copy']
 // Sem o campo = cadastrada antes da leitura direta existir: segue copiada,
 // como sempre foi, até alguém trocar na tela.
 export function readModeOf(entry) {
+  if (entry?.auth === 'user') return 'direct'
   return entry?.readMode === 'direct' ? 'direct' : 'copy'
 }
+
+// Com que credencial a fonte é lida (`auth`):
+//   'token' — o token da API pública colado no cadastro (o jeito de antes;
+//             sem o campo = este). Quem está na pasta vê o dado, tenha ou não
+//             acesso a ele no Data Hub.
+//   'user'  — ACESSO DE QUEM VÊ: sem token nenhum. Cada leitura vai ao Data
+//             Hub em nome de quem está logado (datahubCatalog.mjs), e vale a
+//             permissão dessa pessoa lá. Sempre leitura direta: copiar para o
+//             snapshot exigiria uma credencial fora de uma requisição.
+export function authOf(entry) {
+  return entry?.auth === 'user' ? 'user' : 'token'
+}
+export const isDelegatedSource = (entry) => authOf(entry) === 'user'
 
 export function sourceKey(id) {
   return `${SOURCE_PREFIX}${id}`
@@ -184,7 +204,7 @@ function normalizeReadMode(mode) {
 // Sem tokenEnc: é o que vai pro navegador. `tokenHint` é o que a UI mostra.
 // `readMode` sempre preenchido, mesmo na fonte antiga que não tem o campo.
 function publicView({ tokenEnc, ...rest }) {
-  return { ...rest, readMode: readModeOf(rest), hasToken: !!tokenEnc }
+  return { ...rest, readMode: readModeOf(rest), auth: authOf(rest), hasToken: !!tokenEnc }
 }
 
 export function listLakehouseSources() {
@@ -200,6 +220,9 @@ export function getLakehouseSource(id) {
 export function resolveCredentials(id) {
   const entry = getLakehouseSource(id)
   if (!entry) throw new Error(`Fonte "${id}" não encontrada.`)
+  if (isDelegatedSource(entry)) {
+    throw new Error(`A fonte "${entry.label}" é lida com o acesso de quem vê: não tem token.`)
+  }
   if (!entry.tokenEnc) throw new Error(`A fonte "${entry.label}" está sem token — edite e informe um.`)
   let token
   try {
@@ -242,6 +265,55 @@ export function createLakehouseSource({ label, baseUrl, datasetSlug, token, enab
   return publicView(entry)
 }
 
+// Conjunto escolhido no catálogo do Data Hub, com ACESSO DE QUEM VÊ. Não pede
+// token nem endereço: quem chama (POST /api/datahub/sources) já conferiu que a
+// pessoa lê o conjunto lá. Uma fonte por conjunto: escolher de novo o mesmo
+// conjunto em outra pasta só acrescenta a pasta (`folderIds` null = todas,
+// e continua assim).
+// → { source, created }
+export function attachDatahubDataset({ datasetSlug, label, folderId }, userEmail) {
+  const slug = normalizeSlug(datasetSlug)
+  const list = load()
+  const idx = list.findIndex((s) => isDelegatedSource(s) && s.datasetSlug === slug)
+  const now = new Date().toISOString()
+  if (idx !== -1) {
+    const current = list[idx]
+    if (current.enabled === false) {
+      throw new Error(`"${current.label}" foi desativada por um administrador em Configurações. Peça para reativar.`)
+    }
+    const folders = current.folderIds
+    if (!folderId || folders == null || folders.includes(folderId)) return { source: publicView(current), created: false }
+    const next = [...list]
+    next[idx] = { ...current, folderIds: [...folders, String(folderId)], updatedAt: now, updatedBy: userEmail ?? null }
+    persist(next)
+    return { source: publicView(next[idx]), created: false }
+  }
+  const entry = {
+    id: genId(),
+    label: String(label ?? '').trim() || slug,
+    baseUrl: DEFAULT_BASE_URL,
+    datasetSlug: slug,
+    auth: 'user',
+    tokenEnc: null,
+    tokenHint: null,
+    enabled: true,
+    readMode: 'direct',
+    refreshMode: 'scheduled',
+    refreshMinutes: DEFAULT_REFRESH_MINUTES,
+    lastRunAt: null,
+    rowCount: null,
+    lastError: null,
+    lastErrorAt: null,
+    folderIds: folderId ? [String(folderId)] : null,
+    createdBy: userEmail ?? null,
+    createdAt: now,
+    updatedBy: userEmail ?? null,
+    updatedAt: now,
+  }
+  persist([...list, entry])
+  return { source: publicView(entry), created: true }
+}
+
 // `token` ausente/vazio no patch = mantém o token atual (a UI nunca recebe o
 // token de volta, então não teria como reenviá-lo a cada edição).
 export function updateLakehouseSource(id, patch, userEmail) {
@@ -253,10 +325,18 @@ export function updateLakehouseSource(id, patch, userEmail) {
     if (!String(patch.label).trim()) throw new Error('Dê um nome pra esta fonte.')
     merged.label = String(patch.label).trim()
   }
-  if (patch.baseUrl !== undefined) merged.baseUrl = normalizeBaseUrl(patch.baseUrl)
-  if (patch.datasetSlug !== undefined) merged.datasetSlug = normalizeSlug(patch.datasetSlug)
-  if (patch.readMode !== undefined) merged.readMode = normalizeReadMode(patch.readMode) ?? readModeOf(merged)
-  if (patch.token) {
+  // Na de acesso de quem vê, só o nome muda por aqui: o conjunto, o endereço e
+  // o modo de leitura vêm do catálogo do Data Hub, e token ela não tem.
+  if (isDelegatedSource(merged)) {
+    if (patch.token || (patch.readMode !== undefined && patch.readMode !== 'direct')) {
+      throw new Error('Esta fonte é lida com o acesso de quem vê: não usa token nem cópia local.')
+    }
+  } else {
+    if (patch.baseUrl !== undefined) merged.baseUrl = normalizeBaseUrl(patch.baseUrl)
+    if (patch.datasetSlug !== undefined) merged.datasetSlug = normalizeSlug(patch.datasetSlug)
+    if (patch.readMode !== undefined) merged.readMode = normalizeReadMode(patch.readMode) ?? readModeOf(merged)
+  }
+  if (patch.token && !isDelegatedSource(merged)) {
     const plainToken = normalizeToken(patch.token)
     merged.tokenEnc = encryptSecret(plainToken)
     merged.tokenHint = maskSecret(plainToken)

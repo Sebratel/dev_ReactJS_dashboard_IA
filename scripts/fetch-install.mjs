@@ -118,6 +118,11 @@ async function main() {
       logger.info(`[etl] ${key}: desativada — pulando`)
       continue
     }
+    if (src.auth === 'user') {
+      // Acesso de quem vê: lida só em nome de quem está logado, na hora. Fora
+      // de uma requisição não há credencial, e nada a copiar nem conferir.
+      continue
+    }
     if (readModeOf(src) === 'direct') {
       // Não entra no snapshot (nem o que sobrou de quando era copiada).
       if (!FORCED.has(src.id) && !isDue(src, now)) continue

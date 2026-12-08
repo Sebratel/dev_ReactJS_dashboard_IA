@@ -244,6 +244,15 @@ export function canEditTabWidgets(folder, tab, email) {
   return (tab.access?.edit ?? []).includes(key)
 }
 
+// Pôr na pasta um conjunto do Data Hub com acesso de quem vê: quem gerencia a
+// pasta, ou quem edita os widgets de alguma guia dela. Isso não abre dado para
+// ninguém: cada pessoa só enxerga o conjunto se o lê no Data Hub.
+export function canAddSourcesToFolder(folder, email) {
+  if (!hasFolderAccess(folder, email)) return false
+  if (canManageFolder(folder, email)) return true
+  return (folder.dashboards ?? []).some((d) => (d.tabs ?? []).some((t) => canEditTabWidgets(folder, t, email)))
+}
+
 // Pra middlewares de permissão em server/index.mjs (requireFolderAccess/
 // requireFolderManager/requireTabEdit) — leitura pura, sem checar nada.
 export function getFolder(folderId) {

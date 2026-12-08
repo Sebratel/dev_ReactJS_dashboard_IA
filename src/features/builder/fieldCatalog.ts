@@ -64,6 +64,9 @@ export interface SourceDef {
   // Fonte do Data Hub em leitura direta: os campos vêm de lá na hora e os
   // widgets são calculados lá (ver server/directWidgetQuery.mjs).
   direct?: boolean
+  // Acesso de quem vê: o Data Hub responde com a permissão de quem está
+  // logado (ver server/datahubDelegation.mjs).
+  delegated?: boolean
   rowCount?: number | null
   // Leitura direta que falhou ao listar (Data Hub fora, token revogado): a
   // fonte aparece sem campos, com o motivo aqui.

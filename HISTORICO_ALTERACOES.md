@@ -4,6 +4,19 @@
 
 ---
 
+## 08/12/2026 — "Trazer do Data Hub": conjuntos com o acesso de quem vê, sem link nem token (1.1.0)
+
+Pedido: integrar os conjuntos do Data Hub de um jeito que não dependa de cada solicitante colar um link e um token. Decisão: um painel compartilhado mostra a cada pessoa o que **ela** lê no Data Hub; para painéis amplos, o dono abre o conjunto para todos lá.
+
+- **Token de delegação** (`server/datahubDelegation.mjs`, novo): o servidor pede ao Data Hub em nome de quem está logado, com um JWT HS256 de 3 min `{ iss: 'dashia', aud: 'data-hub', email, name, jti }` assinado com uma chave **derivada** de `DATAHUB_SSO_SECRET` (`HMAC-SHA256(segredo, 'dashia-delegacao-v1')`), reaproveitado enquanto falta mais de 1 min. Quem está logado chega às consultas por `AsyncLocalStorage` (`server/viewerContext.mjs`, aberto no `requireAuth`). Nenhuma variável nova obrigatória.
+- **Catálogo e "trazer para a pasta"** (`server/datahubCatalog.mjs`, novo; `GET /api/datahub/catalog`, `POST /api/datahub/sources`): a lista é a do Data Hub para aquela pessoa; trazer pede quem gerencia a pasta ou edita alguma guia dela (`canAddSourcesToFolder`) e que a pessoa leia o conjunto lá. A fonte nasce `auth: 'user'`, sem token, sempre direta, uma por conjunto (trazer de novo, em outra pasta, só acrescenta a pasta). Sem pasta, só administrador.
+- **Quem vê, lê com o próprio acesso** (`datahubQuery.mjs::assertViewerReads`): antes de qualquer consulta — inclusive com o resultado de outra pessoa no cache — confere se quem pede lê o conjunto no Data Hub (lista de cada um guardada por `DHUB_CATALOG_CACHE_SECONDS`, padrão 60). Quem não lê não vê a fonte na lista nem o gráfico ("Peça acesso ao dono do conjunto lá"). O cache das consultas segue compartilhado porque o Data Hub mascara o resultado igual para todos que não são admin.
+- **Descrição dos campos** vem do Data Hub para a lista de fontes (e para a IA); campo oculto lá não aparece. O ETL não copia essas fontes; editar uma delas só renomeia.
+- **Tela**: botão "Trazer do Data Hub" no seletor de fontes da IA (no lugar de "Peça a um administrador…") e na aba Dados do editor de widget (`DatahubCatalogDialog.tsx`, novo): busca, oficiais primeiro, "Adicionar" com um clique; o conjunto trazido já vem marcado na conversa e, num widget ainda vazio, vira a fonte dele. Em Configurações a fonte aparece como "Data Hub · acesso de quem vê", sem token.
+- **Data Hub** (lakehouse_sebratel `e74c1f3`, staging): aceita o token só nas três rotas de leitura de conjuntos, sempre com a máscara de quem não é admin, sem nome físico nem campo oculto, com uso registrado como painel e auditoria `datasets.query.dashia`. Precisa estar no ar antes desta versão.
+
+Verificado: `npm run test:datahub` 33/33 (novo: token com a chave derivada e não com o segredo cru; API real contra um Data Hub falso com permissão por pessoa — catálogo de cada um, trazer sem permissão na pasta ou sem ler lá recusado, sem duplicar, campo oculto fora, gráfico e valores de filtro em nome de quem está logado, quem não lê é recusado mesmo com o cache cheio, acesso revogado lá para de valer aqui em até 5 s, editar só renomeia, nenhum pedido sem token válido). Os demais seguem passando (`test:ai` 95, `test:click` 43, `test:auth` 21, `test:hub` 89, `test:access` 32, `test:direct` 125, `test:locks` 63, `test:security` 72 com as duas rotas novas exigindo sessão), `tsc` e `security:scan` limpos, build ok. No Data Hub: DLG-01 a DLG-07 e a suíte inteira passando. A tela não foi conferida no navegador.
+
 ## 25/11/2026 — Dentro do Hub Apps com login automático, e "só pelo Hub" sem exceção (1.0.6)
 
 Pedido: abrir os Indicadores dentro do Hub Apps (iframe, sem tela de login) e bloquear TODO acesso direto pelo endereço — inclusive de administradores, sem lista de exceção. O menu "Painéis" do Data Hub, que abre os Indicadores dentro do Hub, precisa continuar funcionando.

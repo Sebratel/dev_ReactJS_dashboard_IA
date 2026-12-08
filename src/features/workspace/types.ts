@@ -14,6 +14,9 @@ export interface WorkspaceTreeFolder {
   name: string
   icon?: string
   canManage: boolean // admin ou gerente desta pasta
+  // Pasta pessoal ("Meus painéis", ver server/workspace.mjs): 'mine' = a
+  // própria; 'shared' = de outra pessoa, compartilhada comigo.
+  personal?: 'mine' | 'shared' | null
   dashboards: WorkspaceTreeDashboard[]
 }
 
@@ -29,6 +32,7 @@ export interface Folder {
   name: string
   icon?: string
   order: number
+  personalOf?: string | null // pasta pessoal: e-mail do dono
   accessEmails: string[] | null // null = aberta a qualquer autenticado
   managers: string[]
   createdBy: string | null

@@ -256,7 +256,12 @@ export function verifyDatahubLaunchToken(token) {
   }
   if (!marcarUso(token, t.exp)) return recusa(`Este link de acesso já foi usado. ${ABRA_PELO_DATAHUB}`)
 
-  return { ok: true, email, name: nomeDe(p, email), via: 'datahub' }
+  // Papel de lá (desde 08/12/2026): admin ou master vira admin aqui (ver
+  // syncDatahubRole em accessLog.mjs). Token de um Data Hub antigo, sem esses
+  // campos, não mexe em papel nenhum (`undefined`).
+  const temPapel = Array.isArray(p.roles) || typeof p.master === 'boolean'
+  const datahubAdmin = temPapel ? (p.master === true || (Array.isArray(p.roles) && p.roles.includes('admin'))) : undefined
+  return { ok: true, email, name: nomeDe(p, email), via: 'datahub', datahubAdmin }
 }
 
 /**

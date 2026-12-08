@@ -11,7 +11,7 @@ import { cn } from '@/utils/cn'
 import { useAuthStore } from '@/store/authStore'
 import { useWorkspaceStore } from '@/store/workspaceStore'
 import { fetchUsers } from '@/features/access/accessApi'
-import { fetchFolder, createFolder, createDashboard, updateDashboard, duplicateDashboard, deleteDashboard, deleteFolder, setFolderAccess, setFolderManagers, ApiError } from './workspaceApi'
+import { fetchFolder, fetchPeople, createFolder, createDashboard, updateDashboard, duplicateDashboard, deleteDashboard, deleteFolder, setFolderAccess, setFolderManagers, ApiError } from './workspaceApi'
 import type { Folder, WorkspaceTreeDashboard } from './types'
 import { FolderPeople, type KnownUsers } from './FolderPeopleControls'
 import { DashboardRow } from './DashboardRow'
@@ -39,9 +39,13 @@ export function FolderSettingsModal({ folderId, onClose }: { folderId: string | 
   const [known, setKnown] = useState<KnownUsers>({ users: null, error: null })
 
   const treeFolder = currentId ? treeFolders?.find((f) => f.id === currentId) ?? null : null
+  // A própria pasta pessoal: o dono (admin ou não) compartilha, sem gerente
+  // nem "aberta a todos".
+  const ownPersonal = treeFolder?.personal === 'mine'
+  const canSeePeople = isAdmin || ownPersonal
 
   useEffect(() => {
-    if (!currentId || !isAdmin) { setFullFolder(null); return }
+    if (!currentId || !canSeePeople) { setFullFolder(null); return }
     let alive = true
     setLoading(true)
     fetchFolder(currentId)
@@ -49,22 +53,26 @@ export function FolderSettingsModal({ folderId, onClose }: { folderId: string | 
       .catch((e) => { if (alive) setError(e instanceof ApiError ? e.message : 'Erro inesperado.') })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [currentId, isAdmin])
+  }, [currentId, canSeePeople])
 
   useEffect(() => {
-    if (!currentId || !isAdmin) return
+    if (!currentId || !canSeePeople) return
     let alive = true
-    fetchUsers()
-      .then(({ users }) => {
+    // Pasta pessoal: a lista de pessoas que qualquer um pode ver (nome e
+    // e-mail); a do admin traz o papel.
+    const load = ownPersonal
+      ? fetchPeople().then((people) => people.map((p) => ({ ...p, role: undefined })))
+      : fetchUsers().then(({ users }) => users.map((u) => ({ email: u.email, name: u.name, role: u.role })))
+    load
+      .then((users) => {
         if (!alive) return
         const list = users
-          .map((u) => ({ email: u.email, name: u.name, role: u.role }))
           .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
         setKnown({ users: list, error: null })
       })
       .catch((e) => { if (alive) setKnown({ users: null, error: e instanceof ApiError ? e.message : 'Não foi possível carregar os usuários.' }) })
     return () => { alive = false }
-  }, [currentId, isAdmin])
+  }, [currentId, canSeePeople, ownPersonal])
 
   const name = fullFolder?.name ?? treeFolder?.name ?? ''
   const dashboards: WorkspaceTreeDashboard[] = fullFolder?.dashboards ?? treeFolder?.dashboards ?? []
@@ -213,10 +221,8 @@ export function FolderSettingsModal({ folderId, onClose }: { folderId: string | 
               <>
                 <p className="text-xs font-semibold text-gray-100">{name}</p>
 
-                {isAdmin && fullFolder && (
-                  <>
-                    <FolderPeople key={fullFolder.id} folder={fullFolder} known={known} onSave={savePeople} />
-                  </>
+                {canSeePeople && fullFolder && (
+                  <FolderPeople key={fullFolder.id} folder={fullFolder} known={known} onSave={savePeople} mode={ownPersonal ? 'share' : 'admin'} />
                 )}
 
                 <div className="space-y-1.5">
@@ -244,7 +250,7 @@ export function FolderSettingsModal({ folderId, onClose }: { folderId: string | 
                   </div>
                 </div>
 
-                {isAdmin && fullFolder && (
+                {isAdmin && fullFolder && !ownPersonal && (
                   <button onClick={() => setConfirmDelete(true)} className="flex items-center gap-1.5 text-[11px] font-semibold text-risk-critical hover:underline">
                     <Trash2 size={11} /> Remover esta pasta
                   </button>

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import type { TabLockInfo } from '@/features/workspace/types'
+import { useWorkspaceStore } from '@/store/workspaceStore'
 import { AiEmptyState } from './ai/AiEmptyState'
 
 export interface WelcomeTabLink {
@@ -75,11 +76,7 @@ export function WelcomePanel({ dashboardName, userName, tabs, canEdit, showAsk, 
                 <Sparkles size={12} className="text-brand-cyan" /> A conversa com a IA está aberta ao lado.
               </p>
             )}
-            {!canEdit && (
-              <p className="mt-4 text-[12px] text-gray-500">
-                Quer montar uma tela? Peça edição ao gerente da pasta.
-              </p>
-            )}
+            {!canEdit && <BuildYourOwn />}
           </div>
           {showAsk && <AiEmptyState variant="inline" onAsk={onAsk} onManual={onManual} />}
         </div>
@@ -143,5 +140,22 @@ export function WelcomePanel({ dashboardName, userName, tabs, canEdit, showAsk, 
         </Link>
       </p>
     </section>
+  )
+}
+
+// Quem só vê esta pasta monta na própria (ver ensurePersonalFolder em
+// server/workspace.mjs) — antes a tela mandava pedir edição ao gerente.
+function BuildYourOwn() {
+  const mine = useWorkspaceStore((s) => s.folders?.find((f) => f.personal === 'mine') ?? null)
+  const first = mine?.dashboards[0]
+  if (!mine || !first) return null
+  return (
+    <p className="mt-4 text-[12px] text-gray-500">
+      Quer montar uma tela?{' '}
+      <Link to={`/dashboard/${mine.id}/${first.id}`} className="font-semibold text-brand-blue hover:underline">
+        Monte em {mine.name}
+      </Link>
+      {' '}— é sua, e você escolhe com quem compartilhar.
+    </p>
   )
 }

@@ -4,6 +4,17 @@
 
 ---
 
+## 08/12/2026 — Todo mundo monta: "Meus painéis", e admin do Data Hub entra como admin (1.1.0)
+
+Pedido (com print dos Painéis dentro do Data Hub): o usuário, admin no Data Hub, entrou como Padrão — "Ainda não há guias liberadas para você" e "Peça edição ao gerente da pasta". Todos devem poder montar dashboards. Causa: o token de entrada do Data Hub levava só e-mail e nome; o papel vinha só de `data/users.json`, onde ele era Padrão, e Padrão só vê guias abertas e não cria nada. Decisões: pasta pessoal para cada um; admin ou master do Data Hub entra como admin aqui.
+
+- **Papel vindo do Data Hub** (`syncDatahubRole` em `server/accessLog.mjs`; `verifyDatahubLaunchToken` lê `roles`/`master`): admin ou master de lá entra como admin aqui, marcado `roleSource: 'datahub'`; quem deixou de ser admin lá volta a Padrão na próxima entrada — só se foi o Data Hub que deu o papel. Promoção feita na aba Acessos tira a marca e nunca é desfeita por lá; o último admin não sai; token de um Data Hub antigo, sem papel, não mexe em nada. A troca vai para a auditoria (`user.role.datahub`). Precisa do Data Hub com `1c13a34` (staging).
+- **Meus painéis** (`ensurePersonalFolder` em `server/workspace.mjs`, criada ao abrir o menu): uma pasta por pessoa, primeira do menu, com um painel pronto e a pessoa como gerente — cria dashboards, usa a IA e traz conjuntos do Data Hub com o próprio acesso. Nasce fechada e não aparece para mais ninguém, nem para administrador (nem no menu, nem na lista de pastas, nem em "pedir acesso"). A entrada continua nos indicadores da área; a pasta pessoal só quando não há outra.
+- **Compartilhar**: a engrenagem da própria pasta pessoal abre "Compartilhar" (só a coluna Acesso, sem "aberta a todos" nem gerente); a lista de pessoas vem de `GET /api/workspace/people` (nome e e-mail). Quem recebe vê "Painéis de Fulano", por último no menu, sem gerenciar; para editar uma guia, o dono libera em Gerenciar abas. `GET` e `PUT /api/workspace/folders/:fid/access` aceitam o dono da pasta pessoal além do admin.
+- Boas-vindas de quem só vê: "Quer montar uma tela? Monte em Meus painéis" no lugar de "Peça edição ao gerente da pasta".
+
+Verificado: `npm run test:pessoal` 35/35 (novo: papel pelo token — admin, rebaixa, master, token antigo, bootstrap e promoção à mão intocados, leitor Padrão; pasta pessoal — uma só, primeira, gerente, invisível para os outros e para o admin, criar só nela, compartilhar só pessoas, quem recebe abre sem gerenciar, fora do "pedir acesso", tirar devolve ao fechado). Os demais seguem passando (`test:ai` 95, `test:click` 43, `test:auth` 21, `test:hub` 89, `test:access` 32, `test:direct` 125, `test:datahub` 33, `test:locks` 63, `test:security` 72), `tsc` e `security:scan` limpos, build ok. No Data Hub: DSH-01 a DSH-05 e DLG-01 a DLG-07. A tela não foi conferida no navegador.
+
 ## 08/12/2026 — "Trazer do Data Hub": conjuntos com o acesso de quem vê, sem link nem token (1.1.0)
 
 Pedido: integrar os conjuntos do Data Hub de um jeito que não dependa de cada solicitante colar um link e um token. Decisão: um painel compartilhado mostra a cada pessoa o que **ela** lê no Data Hub; para painéis amplos, o dono abre o conjunto para todos lá.

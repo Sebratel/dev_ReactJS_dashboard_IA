@@ -239,7 +239,7 @@ máscara de quem não é admin. **Precisa do Data Hub com o commit `e74c1f3`
 (staging de 08/12/2026) ou depois**; antes disso o catálogo responde 401 e
 explica que o segredo não confere. Nenhuma variável nova é obrigatória.
 
-**Papel vindo do Data Hub (1.1.0).** O token dos Painéis passa a levar
+**Papel vindo do Data Hub (1.2.0).** O token dos Painéis passa a levar
 `"roles": [...]` e `"master": true|false` (Data Hub `1c13a34` ou depois). Admin
 ou master de lá entra como admin aqui; quem deixou de ser volta a Padrão na
 próxima entrada, se foi o Data Hub que deu o papel. Promoção feita na aba

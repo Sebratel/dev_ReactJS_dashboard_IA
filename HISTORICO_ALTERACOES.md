@@ -4,7 +4,7 @@
 
 ---
 
-## 08/12/2026 — Todo mundo monta: "Meus painéis", e admin do Data Hub entra como admin (1.1.0)
+## 08/12/2026 — Todo mundo monta: "Meus painéis", e admin do Data Hub entra como admin (1.2.0)
 
 Pedido (com print dos Painéis dentro do Data Hub): o usuário, admin no Data Hub, entrou como Padrão — "Ainda não há guias liberadas para você" e "Peça edição ao gerente da pasta". Todos devem poder montar dashboards. Causa: o token de entrada do Data Hub levava só e-mail e nome; o papel vinha só de `data/users.json`, onde ele era Padrão, e Padrão só vê guias abertas e não cria nada. Decisões: pasta pessoal para cada um; admin ou master do Data Hub entra como admin aqui.
 

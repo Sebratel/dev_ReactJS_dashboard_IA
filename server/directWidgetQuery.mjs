@@ -34,6 +34,10 @@
 // ─────────────────────────────────────────────────────────────────────────
 import { directQuery, directEntry } from './datahubQuery.mjs'
 import { getSnapshot } from './dataset.mjs'
+import { logger } from './logger.mjs'
+import { isDelegatedSource } from './lakehouseSources.mjs'
+import { describeDatahubDataset } from './datahubCatalog.mjs'
+import { currentViewer } from './viewerContext.mjs'
 import {
   MAX_POINTS, MAX_FIELD_VALUES, MAX_LEGEND_SERIES, INFER_SAMPLE_SIZE, MATRIX_SEP, MATRIX_SINGLE_COL, BUCKET_RE,
   dimensionKeyFn, compositeDimensionFn, sortAndLimitPoints, withDisplayLabels, defaultMeasureLabel, resolveLevel2Measure,
@@ -74,7 +78,34 @@ async function sourceInfo(source, { label, sample = false } = {}) {
     const { sampleValues, distinctInSample, highCardinality, ...rest } = f
     return kind === 'dimension' ? { ...f, kind } : { ...rest, kind }
   })
-  return { def: { key: source, label: inferred.label, fields, direct: true, rowCount: total }, types }
+  // Fonte de acesso de quem vê: o catálogo do Data Hub tem a descrição de cada
+  // campo, escrita lá por quem publicou. Ela vai para o Builder e para a IA; o
+  // dicionário daqui (Configurações), quando preenchido, continua valendo por
+  // cima (withDictionary em widgetQuery.mjs).
+  const entry = directEntry(source)
+  const delegated = isDelegatedSource(entry)
+  const notes = delegated && sample ? await datahubFieldNotes(entry) : null
+  const described = notes
+    ? fields.map((f) => (notes.get(f.key) && !f.description ? { ...f, description: notes.get(f.key) } : f))
+    : fields
+  return { def: { key: source, label: inferred.label, fields: described, direct: true, delegated, rowCount: total }, types }
+}
+
+// key → descrição do campo no Data Hub (ou o rótulo de lá, quando ele diz mais
+// que a chave). Descrição é um extra: falhando, o catálogo segue sem ela.
+async function datahubFieldNotes(entry) {
+  try {
+    const ds = await describeDatahubDataset(currentViewer(), entry.datasetSlug)
+    const notes = new Map()
+    for (const f of ds.fields ?? []) {
+      const text = String(f.description ?? '').trim() || (f.label && f.label !== f.key ? String(f.label).trim() : '')
+      if (text) notes.set(f.key, text)
+    }
+    return notes
+  } catch (e) {
+    logger.warn(`[leitura direta] descrições de ${entry.datasetSlug}: ${e.message}`)
+    return null
+  }
 }
 
 export async function directSourceDef(source, label) {

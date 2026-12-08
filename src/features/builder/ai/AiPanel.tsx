@@ -30,6 +30,7 @@ import { useAiChatStore, chatKey, EMPTY_CHAT, type AiFocus } from './aiChatStore
 import { AiSourcePicker } from './AiSourcePicker'
 import { AiTurnResult } from './AiTurnResult'
 import { AiRequestOptionsPicker, optionsSummary } from './AiRequestOptions'
+import { DatahubCatalogDialog } from '../datahub/DatahubCatalogDialog'
 
 const TOOL_LABEL: Record<string, string> = {
   field_values: 'conferindo os valores reais do campo',
@@ -57,7 +58,7 @@ const FOCUS_SUGGESTIONS = [
   'Mostre os valores em cima do gráfico.',
 ]
 
-export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasures, resolveTargetTab, resolveFocusTarget, tabLabel, onSaveTurn, onUndoTurn, onClose }: {
+export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasures, resolveTargetTab, resolveFocusTarget, tabLabel, onSaveTurn, onUndoTurn, onSourcesChanged, onClose }: {
   folderId: string
   // Cada dashboard tem a sua conversa (ver aiChatStore.ts).
   dashboardId: string
@@ -81,6 +82,9 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
   // useAiAutoSave.ts) — o salvar sozinho já acontece sem o painel.
   onSaveTurn: (turnIndex: number) => void
   onUndoTurn: (turnIndex: number) => void
+  // Recarrega as fontes da pasta (GET /api/sources) depois de trazer um
+  // conjunto do Data Hub, para ele aparecer na lista já marcado.
+  onSourcesChanged: () => Promise<void>
   onClose: () => void
 }) {
   const key = chatKey(folderId, dashboardId)
@@ -95,6 +99,10 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
 
+  const [datahubOpen, setDatahubOpen] = useState(false)
+  // getAllSources() não é estado do React: depois de recarregar, isto força
+  // o painel a ler a lista nova.
+  const [, setSourcesRev] = useState(0)
   const sources = getAllSources()
   const selected = useMemo(() => new Set(chat.sourceKeys ?? []), [chat.sourceKeys])
 
@@ -249,7 +257,21 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
         selected={selected}
         onChange={(keys) => setSources(key, keys)}
         conversationActive={!!conversationId || turns.length > 0}
+        onBringFromDatahub={() => setDatahubOpen(true)}
       />
+
+      {datahubOpen && (
+        <DatahubCatalogDialog
+          folderId={folderId}
+          onClose={() => setDatahubOpen(false)}
+          onAdded={async (sourceKey) => {
+            await onSourcesChanged()
+            setSourcesRev((n) => n + 1)
+            const current = useAiChatStore.getState().chats[key]?.sourceKeys ?? []
+            if (!current.includes(sourceKey)) setSources(key, [...current, sourceKey])
+          }}
+        />
+      )}
 
       {focus && (
         <div className="shrink-0 border-b border-app-border bg-brand-cyan/5 px-4 py-2.5">

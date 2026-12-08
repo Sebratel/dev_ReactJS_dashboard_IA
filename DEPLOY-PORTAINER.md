@@ -168,6 +168,7 @@ Google — que usam o login do próprio usuário, sem credencial de serviço.
 | `DHUB_PAGE_SIZE` / `DHUB_MAX_ROWS` / `DHUB_TIMEOUT_MS` | `10000` / `500000` / `120000` | Ajuste fino da busca no Data Hub (fontes em cópia local). O padrão de página é 10.000 porque é o teto do próprio Data Hub — pedir mais só gasta round-trip. |
 | `DHUB_COPY_MAX_MB` | `100` | Teto de UMA fonte em cópia local, em MB de JSON. Acima disso a fonte vira erro nela mesma, sugerindo a leitura direta, em vez de derrubar o ciclo do ETL. Vai em `backend` e `scheduler`. |
 | `DHUB_QUERY_CACHE_SECONDS` / `DHUB_QUERY_CONCURRENCY` / `DHUB_QUERY_TIMEOUT_MS` | `60` / `6` / `45000` | Leitura direta (só a `backend`): quanto tempo o resultado de uma consulta fica em cache, quantas consultas vão ao Data Hub ao mesmo tempo e o tempo limite de cada uma. Os padrões casam com o motor do Data Hub (6 vagas para painéis, 30 s por consulta). |
+| `DHUB_CATALOG_CACHE_SECONDS` | `60` (mín. 5) | Acesso de quem vê (só a `backend`): por quanto tempo vale a lista do que cada pessoa lê no Data Hub. Acesso revogado lá para de valer aqui em até esse tempo. |
 | (sem variável) versão nova do app | — | Depois de um redeploy, quem está com o app aberto vê "Saiu uma versão nova do app — Atualizar agora" em até 2 min, e o servidor recusa salvar de uma página de versão antiga (pede F5). Não é preciso avisar a equipe por fora. |
 | `TAB_LOCK_TTL_SECONDS` | `120` | Bloqueio de edição por guia (só a `backend`): em quanto tempo o bloqueio de quem fechou a tela, perdeu a rede ou a deixou parada vence sozinho. A tela renova a cada 30 s. Fica em memória, então a `backend` roda numa instância só — o que a memória da IA já exigia. |
 
@@ -191,7 +192,7 @@ Todas vão só no serviço `backend` e já estão listadas no `environment:` do
 | `HUB_APP_ID` | `f03eb408-086d-495b-a4dc-1cbe3b539b28` | id do card "Indicadores" no Hub. O segredo do Hub é comum a todos os apps; sem conferir o appId, um token de outro app entraria aqui. |
 | `HUB_ONLY` | `false` | `true` = só pelo Hub, **sem exceção** (nem administrador): o login pelo Google é recusado no servidor (403 `HUB_ONLY`), sessões de cookie — inclusive as já abertas — param de valer, `AUTH_DISABLED` é ignorado e a tela de login vira "Acesse pelo Hub Apps". Só vale com `HUB_SSO_SECRET`. |
 | `HUB_URL` | `https://hub-apps.sebratel.net.br` | Para onde o botão "Abrir o Hub Apps" leva (`target="_top"`). |
-| `DATAHUB_SSO_SECRET` | vazio | **Segredo.** Menu "Painéis" do Data Hub, que abre este app dentro do Hub (Hub → Data Hub → Indicadores). Igual ao `DASHIA_SSO_SECRET` da stack do Data Hub, **diferente** do `HUB_SSO_SECRET`, com 32+ caracteres (`openssl rand -base64 48`). Vazio = Painéis sem entrada automática. |
+| `DATAHUB_SSO_SECRET` | vazio | **Segredo.** Menu "Painéis" do Data Hub, que abre este app dentro do Hub (Hub → Data Hub → Indicadores). Igual ao `DASHIA_SSO_SECRET` da stack do Data Hub, **diferente** do `HUB_SSO_SECRET`, com 32+ caracteres (`openssl rand -base64 48`). Vazio = Painéis sem entrada automática. Desde a 1.1.0 também libera o **acesso de quem vê** ("Trazer do Data Hub"): o servidor pede ao Data Hub em nome de quem está logado, com um token de 3 min assinado por uma chave **derivada** deste segredo. Vazio = sem "Trazer do Data Hub". |
 
 Como funciona: o servidor confere o token (só HS256, assinatura em tempo
 constante, `exp` no futuro, `iat` até 60 s adiantado, vida ≤ 600 s, `appId`,
@@ -220,6 +221,30 @@ Painéis mostram "Acesse pelo Hub Apps".
 Ordem segura para ligar: (1) `HUB_SSO_SECRET` com `HUB_ONLY=false` e o card com
 pass_token/embed = 1; (2) conferir a entrada pelo Hub; (3) Data Hub com o
 token dos Painéis e `DATAHUB_SSO_SECRET` aqui; (4) `HUB_ONLY=true`.
+
+**Acesso de quem vê (1.1.0).** "Trazer do Data Hub" (painel da IA e editor de
+widget) lista o que a pessoa lê no Data Hub e põe o conjunto na pasta, sem link
+nem token. Cada leitura vai ao Data Hub em nome de quem está vendo:
+
+```json
+{ "iss": "dashia", "aud": "data-hub", "sub": "<email>", "email": "<email>",
+  "name": "<nome>", "iat": 0, "exp": "iat + 180", "jti": "<aleatório>" }
+```
+
+assinado em HS256 com `HMAC-SHA256(DATAHUB_SSO_SECRET, "dashia-delegacao-v1")`
+(nunca com o segredo cru, para não servir de token de entrada nos Painéis). O
+Data Hub aceita esse token só em `GET /api/v1/datasets`, `GET
+/api/v1/datasets/:slug` e `POST /api/v1/datasets/:slug/query`, sempre com a
+máscara de quem não é admin. **Precisa do Data Hub com o commit `e74c1f3`
+(staging de 08/12/2026) ou depois**; antes disso o catálogo responde 401 e
+explica que o segredo não confere. Nenhuma variável nova é obrigatória.
+
+**Papel vindo do Data Hub (1.2.0).** O token dos Painéis passa a levar
+`"roles": [...]` e `"master": true|false` (Data Hub `1c13a34` ou depois). Admin
+ou master de lá entra como admin aqui; quem deixou de ser volta a Padrão na
+próxima entrada, se foi o Data Hub que deu o papel. Promoção feita na aba
+Acessos não é desfeita. Token sem esses campos (Data Hub antigo) não mexe em
+papel nenhum.
 
 ---
 

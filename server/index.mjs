@@ -28,8 +28,12 @@ import {
   listLakehouseSources, getLakehouseSource, createLakehouseSource, updateLakehouseSource, deleteLakehouseSource,
   setLakehouseEnabled, setLakehouseRefresh, setLakehouseFolders, previewDataset, testDirectQuery, resolveCredentials,
   readModeOf, sourceKey as lakehouseSourceKey, DEFAULT_BASE_URL as DHUB_DEFAULT_BASE_URL,
+  isDelegatedSource, attachDatahubDataset,
 } from './lakehouseSources.mjs'
 import { forgetDirectSource } from './datahubQuery.mjs'
+import { runAsViewer, currentViewer } from './viewerContext.mjs'
+import { delegationConfigured, DELEGATION_OFF_MESSAGE } from './datahubDelegation.mjs'
+import { listDatahubCatalog, describeDatahubDataset, DatahubAccessError } from './datahubCatalog.mjs'
 import { listFieldDictionary, upsertFieldDictionaryEntry } from './fieldDictionary.mjs'
 import { isAiConfigured, usageFor, startConversation, runTurn, conversationStatus, endConversation } from './aiAssistant.mjs'
 import { aiConfigPublic, saveAiConfig, apiKeyFor } from './aiConfig.mjs'
@@ -37,7 +41,7 @@ import { testConnection, listProviderModels } from './aiProvider.mjs'
 import { explainWidgetData } from './aiInsight.mjs'
 import { listCommentsForWidget, addComment, deleteComment, commentCountsByWidget } from './widgetComments.mjs'
 import {
-  getFolder, getTab, hasFolderAccess, canManageFolder, canEditTabWidgets,
+  getFolder, getTab, hasFolderAccess, canManageFolder, canEditTabWidgets, canAddSourcesToFolder, canShareFolder, ensurePersonalFolder,
   getWorkspaceTreeForUser, getDashboardForUser, listFoldersFull, getFolderFull, listFolderCatalogForUser,
   createFolder, updateFolder, deleteFolder, setFolderAccess, grantFolderAccess, setFolderManagers, listFolderMembers,
   createDashboard, updateDashboard, deleteDashboard, saveDashboardFull, saveTabWidgets, setTabAccess,
@@ -46,7 +50,7 @@ import {
 } from './workspace.mjs'
 import { acquireTabLock, releaseTabLock, blockingTabLock, listTabLocks, normalizeClientId } from './tabLocks.mjs'
 import {
-  isAdmin, touchUser, listUsers, setUserRole, appendAuditLog, listAuditLog, ONLINE_THRESHOLD_MS,
+  isAdmin, touchUser, listUsers, setUserRole, syncDatahubRole, appendAuditLog, listAuditLog, ONLINE_THRESHOLD_MS,
   isManualPending, markManualSeen,
 } from './accessLog.mjs'
 import { listRequests, latestRequestsByFolder, getRequest, createRequest, decideRequest } from './accessRequests.mjs'
@@ -230,7 +234,7 @@ function requireAuth() {
       req.accessToken = null
       req.sessionId = null
       touchUser(AUTH_DISABLED_EMAIL, AUTH_DISABLED_NAME)
-      return next()
+      return runAsViewer(req.user, next)
     }
     const session = sessionFromRequest(req)
     if (!session) return res.status(401).json({ error: 'Sessão inválida ou expirada. Entre novamente.' })
@@ -265,7 +269,10 @@ function requireAuth() {
     req.authVia = sessionVia(session)
     if (Date.now() - (session.lastSeenAt ?? 0) > TOUCH_INTERVAL_MS) touchSession(session.id)
     touchUser(session.email, session.name)
-    next()
+    // Daqui em diante, tudo que a rota fizer (inclusive depois de cada await)
+    // sabe quem está vendo: é em nome dessa pessoa que uma fonte de acesso de
+    // quem vê consulta o Data Hub (viewerContext.mjs, datahubQuery.mjs).
+    runAsViewer(req.user, next)
   }
 }
 
@@ -368,6 +375,15 @@ app.post('/api/auth/hub', (req, res) => {
   const session = createSession(user, { accessToken: null, refreshToken: null, expiresAt: 0 }, { via: r.via, ttlMs: HUB_SESSION_TTL_MS })
   touchUser(user.email, user.name)
   appendAuditLog({ email: user.email, name: user.name, action: 'auth.login', target: user.email, meta: { via: r.via } })
+  // Admin ou master do Data Hub entra como admin aqui (e quem deixou de ser lá
+  // volta a Padrão, se foi o Data Hub que deu o papel) — ver syncDatahubRole.
+  if (r.datahubAdmin !== undefined) {
+    const novo = syncDatahubRole(user.email, r.datahubAdmin)
+    if (novo) {
+      appendAuditLog({ email: user.email, name: user.name, action: 'user.role.datahub', target: user.email, meta: { role: novo } })
+      logger.info(`[auth] papel de ${user.email} sincronizado com o Data Hub: ${novo}`)
+    }
+  }
   res.json({
     token: session.id,
     expiresAt: new Date(session.expiresAt).toISOString(),
@@ -422,6 +438,16 @@ function requireFolderManager() {
     const folder = getFolder(req.params.fid)
     if (!folder) return res.status(404).json({ error: 'Pasta não encontrada.' })
     if (!canManageFolder(folder, req.user.email)) return res.status(403).json({ error: 'Só administradores ou o gerente desta pasta podem fazer isso.' })
+    next()
+  }
+}
+
+// Quem muda quem entra na pasta: admin, ou o dono da pasta pessoal.
+function requireFolderSharer() {
+  return (req, res, next) => {
+    const folder = getFolder(req.params.fid)
+    if (!folder) return res.status(404).json({ error: 'Pasta não encontrada.' })
+    if (!canShareFolder(folder, req.user.email)) return res.status(403).json({ error: 'Acesso restrito a administradores.' })
     next()
   }
 }
@@ -622,6 +648,72 @@ app.patch('/api/sheet-sources/:id/refresh', requireAuth(), async (req, res) => {
   }
 })
 
+// ─── Catálogo do Data Hub com ACESSO DE QUEM VÊ ───────────────────
+// O jeito novo de trazer um conjunto: a pessoa escolhe no catálogo do Data Hub
+// (só aparece o que ELA lê lá), sem endereço nem token, e ele entra na pasta.
+// Cada leitura vai ao Data Hub em nome de quem está vendo (datahubCatalog.mjs),
+// então pôr na pasta não abre o dado para ninguém que não o leia lá.
+//
+// ?folderId= marca os conjuntos que já estão naquela pasta.
+app.get('/api/datahub/catalog', requireAuth(), async (req, res) => {
+  if (!delegationConfigured()) return res.json({ configured: false, message: DELEGATION_OFF_MESSAGE, datasets: [] })
+  try {
+    const folderId = typeof req.query.folderId === 'string' ? req.query.folderId : null
+    const attached = new Map(listLakehouseSources().filter(isDelegatedSource).map((s) => [s.datasetSlug, s]))
+    const datasets = (await listDatahubCatalog(currentViewer())).map((d) => {
+      const src = attached.get(d.slug)
+      return {
+        slug: d.slug, name: d.name, description: d.description ?? '', kind: d.kind, official: !!d.official,
+        tags: d.tags ?? [], fieldCount: d.fieldCount ?? null, rowCount: d.rowCount ?? null,
+        lastSyncAt: d.lastSyncAt ?? null,
+        source: src ? {
+          id: src.id, key: lakehouseSourceKey(src.id), enabled: src.enabled !== false,
+          inFolder: !folderId || src.folderIds == null || src.folderIds.includes(folderId),
+        } : null,
+      }
+    })
+    res.json({ configured: true, datasets })
+  } catch (e) {
+    res.status(502).json({ error: e.message })
+  }
+})
+
+// Põe um conjunto do catálogo na pasta. Pede quem pode montar na pasta
+// (canAddSourcesToFolder) e que a pessoa leia o conjunto no Data Hub. Sem
+// pasta, só administrador: a fonte vale para todas.
+app.post('/api/datahub/sources', requireAuth(), async (req, res) => {
+  const b = req.body || {}
+  const slug = typeof b.slug === 'string' ? b.slug.trim() : ''
+  const folderId = typeof b.folderId === 'string' && b.folderId ? b.folderId : null
+  if (!slug) return res.status(400).json({ error: 'Escolha um conjunto do Data Hub.' })
+  if (!delegationConfigured()) return res.status(503).json({ error: DELEGATION_OFF_MESSAGE })
+  if (folderId) {
+    const folder = getFolder(folderId)
+    if (!folder) return res.status(404).json({ error: 'Pasta não encontrada.' })
+    if (!canAddSourcesToFolder(folder, req.user.email)) {
+      return res.status(403).json({ error: 'Só quem gerencia a pasta ou edita alguma guia dela pode trazer dados para ela.' })
+    }
+  } else if (!isAdmin(req.user.email)) {
+    return res.status(400).json({ error: 'Diga em qual pasta o conjunto vai entrar.' })
+  }
+  let dataset
+  try {
+    dataset = await describeDatahubDataset(currentViewer(), slug)
+  } catch (e) {
+    return res.status(e instanceof DatahubAccessError ? 403 : 502).json({ error: e.message })
+  }
+  try {
+    const { source, created } = attachDatahubDataset({ datasetSlug: dataset.slug, label: dataset.name, folderId }, req.user.email)
+    appendAuditLog({
+      email: req.user.email, name: req.user.name, action: created ? 'lakehouseSource.create' : 'lakehouseSource.attach',
+      target: source.id, meta: { dataset: source.datasetSlug, auth: 'user', folderId },
+    })
+    res.status(created ? 201 : 200).json({ ok: true, created, source, key: lakehouseSourceKey(source.id) })
+  } catch (e) {
+    res.status(400).json({ error: e.message })
+  }
+})
+
 // ─── Fontes do Data Hub / lakehouse (server/lakehouseSources.mjs) ──
 // Consumo da API pública do lakehouse como BARRAMENTO de dados: em vez de uma
 // query SQL batendo no banco de origem, cadastra-se um dataset publicado lá
@@ -696,6 +788,17 @@ app.put('/api/lakehouse-sources/:id', requireAuth(), requireAdmin(), async (req,
   const existing = getLakehouseSource(req.params.id)
   if (!existing) return res.status(404).json({ error: 'Fonte não encontrada.' })
   const b = req.body || {}
+  // Acesso de quem vê: só o nome muda. O conjunto vem do catálogo do Data Hub,
+  // e não há token para testar.
+  if (isDelegatedSource(existing)) {
+    try {
+      const saved = updateLakehouseSource(req.params.id, { label: b.label }, req.user.email)
+      appendAuditLog({ email: req.user.email, name: req.user.name, action: 'lakehouseSource.update', target: saved.id, meta: { dataset: saved.datasetSlug, auth: 'user' } })
+      return res.json({ ok: true, source: saved })
+    } catch (e) {
+      return res.status(400).json({ error: e.message })
+    }
+  }
   const readMode = b.readMode === 'copy' || b.readMode === 'direct' ? b.readMode : readModeOf(existing)
   try {
     // Valida a combinação que vai ficar salva (o que mudou + o que ficou),
@@ -1052,6 +1155,8 @@ app.delete('/api/widget-comments/:id', requireAuth(), (req, res) => {
 // menu lateral. Cada pasta vem anotada com `canManage` pro front decidir se
 // mostra os controles de admin/gerente daquela pasta.
 app.get('/api/workspace/tree', requireAuth(), (req, res) => {
+  // Todo mundo monta: a pasta pessoal nasce aqui, na primeira vez.
+  ensurePersonalFolder(req.user.email, req.user.name)
   res.json({ folders: getWorkspaceTreeForUser(req.user.email) })
 })
 
@@ -1117,14 +1222,20 @@ app.delete('/api/workspace/folders/:fid/dashboards/:did/tabs/:tid/lock', require
 
 // Lista completa (accessEmails/managers reais) — só pra tela de gestão de
 // pastas (admin). A árvore de navegação (/api/workspace/tree) é mais enxuta.
-app.get('/api/workspace/folders', requireAuth(), requireAdmin(), (_req, res) => {
-  res.json({ folders: listFoldersFull() })
+app.get('/api/workspace/folders', requireAuth(), requireAdmin(), (req, res) => {
+  res.json({ folders: listFoldersFull(req.user.email) })
+})
+
+// Pessoas que já entraram (nome e e-mail, nada mais) — de onde o dono de uma
+// pasta pessoal escolhe com quem compartilhar.
+app.get('/api/workspace/people', requireAuth(), (_req, res) => {
+  res.json({ people: listUsers().map((u) => ({ email: u.email, name: u.name })) })
 })
 
 // Uma pasta só, com accessEmails/managers reais — alimenta o botão de
-// engrenagem ao lado da pasta no menu.
-app.get('/api/workspace/folders/:fid', requireAuth(), requireAdmin(), (req, res) => {
-  const folder = getFolderFull(req.params.fid)
+// engrenagem ao lado da pasta no menu. Admin, ou o dono da pasta pessoal.
+app.get('/api/workspace/folders/:fid', requireAuth(), requireFolderSharer(), (req, res) => {
+  const folder = getFolderFull(req.params.fid, req.user.email)
   if (!folder) return res.status(404).json({ error: 'Pasta não encontrada.' })
   res.json({ folder })
 })
@@ -1160,7 +1271,8 @@ app.delete('/api/workspace/folders/:fid', requireAuth(), requireAdmin(), (req, r
 })
 
 // accessEmails: null = pasta aberta a qualquer autenticado; lista = só esses.
-app.put('/api/workspace/folders/:fid/access', requireAuth(), requireAdmin(), (req, res) => {
+// Admin, ou o dono da pasta pessoal (só lista; ver setFolderAccess).
+app.put('/api/workspace/folders/:fid/access', requireAuth(), requireFolderSharer(), (req, res) => {
   try {
     const emails = (req.body || {}).accessEmails
     const folder = setFolderAccess(req.params.fid, emails === null ? null : (emails || []), req.user.email)

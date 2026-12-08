@@ -16,10 +16,19 @@
 //     começaria a vencer.
 //
 // Quem traduz widget em QueryDef é server/directWidgetQuery.mjs.
+//
+// Fonte de ACESSO DE QUEM VÊ (auth 'user'): a consulta vai ao Data Hub em nome
+// da pessoa da requisição (viewerContext.mjs) e, antes de tudo, inclusive do
+// cache, confere-se que ELA lê o conjunto lá. O cache segue compartilhado
+// porque lá essa consulta roda mascarada para todos: o resultado não depende
+// de quem pediu, só o direito de vê-lo.
 // ─────────────────────────────────────────────────────────────────────────
 import {
   getLakehouseSource, resolveCredentials, queryDataset, readModeOf, isLakehouseSource, lakehouseSourceId,
+  isDelegatedSource,
 } from './lakehouseSources.mjs'
+import { currentViewer } from './viewerContext.mjs'
+import { viewerCanRead, queryDatahubAsViewer, DatahubAccessError } from './datahubCatalog.mjs'
 
 const CACHE_TTL_MS = Math.max(0, Number(process.env.DHUB_QUERY_CACHE_SECONDS ?? 60)) * 1000
 const CACHE_MAX = 500
@@ -53,11 +62,28 @@ async function withSlot(fn) {
   }
 }
 
+// Quem está vendo, se ele lê o conjunto no Data Hub; senão, erro que diz o que
+// fazer. Sem ninguém na requisição (ETL, script), recusa: essa fonte não tem
+// credencial própria.
+async function assertViewerReads(entry) {
+  const viewer = currentViewer()
+  if (!viewer) {
+    throw new Error(`"${entry.label}" é lida com o acesso de quem vê, e esta leitura não tem ninguém logado.`)
+  }
+  if (!(await viewerCanRead(viewer, entry.datasetSlug))) {
+    throw new DatahubAccessError(
+      `Você não tem acesso a "${entry.label}" no Data Hub. Peça acesso ao dono do conjunto lá (ou a um administrador do Data Hub).`,
+    )
+  }
+  return viewer
+}
+
 // → { columns: [{ name, type }], rows, total } — `rows` é compartilhado com o
 // cache: quem recebe só lê, nunca altera.
 export async function directQuery(source, def) {
   const entry = directEntry(source)
   if (!entry) throw new Error(`Fonte desconhecida: ${source}`)
+  const viewer = isDelegatedSource(entry) ? await assertViewerReads(entry) : null
   const key = `${entry.id}|${entry.updatedAt}|${JSON.stringify(def)}`
   const hit = cache.get(key)
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
@@ -68,7 +94,9 @@ export async function directQuery(source, def) {
   const pending = inflight.get(key)
   if (pending) return pending
 
-  const run = withSlot(() => queryDataset(resolveCredentials(entry.id), def))
+  const run = withSlot(() => (viewer
+    ? queryDatahubAsViewer(viewer, entry.datasetSlug, def)
+    : queryDataset(resolveCredentials(entry.id), def)))
     .then((body) => {
       const value = {
         columns: Array.isArray(body.columns) ? body.columns : [],

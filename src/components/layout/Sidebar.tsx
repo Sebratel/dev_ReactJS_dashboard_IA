@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, useLocation, useParams } from 'react-router-dom'
-import { Settings, ShieldCheck, Settings2, Folder, LayoutDashboard, LayoutGrid, ChevronLeft, ChevronRight, ChevronDown, Plus, Zap, BookOpen } from 'lucide-react'
+import { Settings, ShieldCheck, Settings2, Folder, FolderHeart, Users, LayoutDashboard, LayoutGrid, ChevronLeft, ChevronRight, ChevronDown, Plus, Zap, BookOpen } from 'lucide-react'
 import { useAppStore } from '@/store/appStore'
 import { useAuthStore } from '@/store/authStore'
 import { useWorkspaceStore } from '@/store/workspaceStore'
@@ -103,6 +103,8 @@ export function Sidebar() {
             )}
             {(folders ?? []).map((folder) => {
               const isOpen = !!openFolders[folder.id]
+              // Pasta pessoal (ver server/workspace.mjs): a própria e as compartilhadas comigo.
+              const FolderIcon = folder.personal === 'mine' ? FolderHeart : folder.personal === 'shared' ? Users : Folder
               return (
                 <div key={folder.id}>
                   <div
@@ -117,7 +119,7 @@ export function Sidebar() {
                       title={sidebarCollapsed ? folder.name : undefined}
                       className="flex-1 flex items-center gap-2.5 min-w-0"
                     >
-                      <Folder size={15} strokeWidth={2} className="shrink-0 text-primary" />
+                      <FolderIcon size={15} strokeWidth={2} className="shrink-0 text-primary" />
                       {!sidebarCollapsed && <span className="flex-1 text-left text-xs font-semibold truncate">{folder.name}</span>}
                     </button>
                     {!sidebarCollapsed && folder.canManage && (

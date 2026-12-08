@@ -9,16 +9,19 @@
 // marcadas e o pedido do convite já saía sozinho — a pessoa nem chegava a ver
 // a escolha.
 import { useState } from 'react'
-import { Check, ChevronDown, Database, Search } from 'lucide-react'
+import { Check, ChevronDown, Database, DatabaseZap, Search } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import type { SourceDef } from '../fieldCatalog'
 
-export function AiSourcePicker({ sources, selected, onChange, conversationActive }: {
+export function AiSourcePicker({ sources, selected, onChange, conversationActive, onBringFromDatahub }: {
   sources: SourceDef[]
   selected: ReadonlySet<string>
   onChange: (keys: string[]) => void
   // Já há conversa: mostra um resumo de uma linha, que abre a lista.
   conversationActive: boolean
+  // Abre o catálogo do Data Hub (ver DatahubCatalogDialog) para pôr mais um
+  // conjunto na pasta sem sair do painel.
+  onBringFromDatahub?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -75,7 +78,10 @@ export function AiSourcePicker({ sources, selected, onChange, conversationActive
       {expanded && (
         <div className="mt-2.5 space-y-2">
           {sources.length === 0 ? (
-            <p className="text-[11px] text-gray-500">Nenhuma fonte liberada para esta pasta. Peça a um administrador para liberar em Configurações.</p>
+            <div className="space-y-2">
+              <p className="text-[11px] text-gray-500">Nenhuma fonte nesta pasta ainda.</p>
+              {onBringFromDatahub && <BringButton onClick={onBringFromDatahub} />}
+            </div>
           ) : (
             <>
               {sources.length > 6 && (
@@ -137,10 +143,23 @@ export function AiSourcePicker({ sources, selected, onChange, conversationActive
                   </button>
                 )}
               </div>
+              {onBringFromDatahub && <BringButton onClick={onBringFromDatahub} />}
             </>
           )}
         </div>
       )}
     </div>
+  )
+}
+
+function BringButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-app-borderLight text-[11px] font-medium text-gray-300 transition-colors hover:border-brand-blue/60 hover:text-brand-blue"
+    >
+      <DatabaseZap size={12} /> Trazer do Data Hub
+    </button>
   )
 }

@@ -39,6 +39,13 @@ export async function createFolder(def: { name: string; icon?: string }): Promis
   return body.folder
 }
 
+// Quem já entrou (nome e e-mail) — de onde o dono de uma pasta pessoal escolhe
+// com quem compartilhar.
+export async function fetchPeople(): Promise<FolderMember[]> {
+  const body = await parse<{ people: FolderMember[] }>(await apiFetch('/api/workspace/people'))
+  return body.people
+}
+
 export async function fetchFolder(id: string): Promise<Folder> {
   const body = await parse<{ folder: Folder }>(await apiFetch(`/api/workspace/folders/${enc(id)}`))
   return body.folder

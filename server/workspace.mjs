@@ -213,7 +213,66 @@ function requireDashboard(folder, dashboardId) {
 
 // ─── Permissões ────────────────────────────────────────────────────────
 export function isFolderManager(folder, email) {
-  return !!email && folder.managers.includes(String(email).toLowerCase())
+  if (!email) return false
+  const key = String(email).toLowerCase()
+  // O dono da pasta pessoal é sempre gerente dela, mesmo que alguém o tire da lista.
+  return folder.managers.includes(key) || folder.personalOf === key
+}
+
+// ─── Pasta pessoal ("Meus painéis") ─────────────────────────────────────
+// Desde 08/12/2026 todo mundo monta: cada pessoa ganha, ao abrir o menu pela
+// primeira vez, uma pasta só dela (`personalOf`), da qual é gerente — cria
+// dashboards, usa a IA e traz conjuntos do Data Hub com o próprio acesso.
+// Nasce fechada. O dono libera pessoas, uma a uma (nunca "aberta a todos":
+// abrir para a empresa continua sendo do administrador, numa pasta de setor).
+// A pasta pessoal de outra pessoa não aparece no menu de ninguém — nem de
+// administrador — a não ser que tenha sido compartilhada com ele.
+export const PERSONAL_FOLDER_NAME = 'Meus painéis'
+
+export function isPersonalOwner(folder, email) {
+  return !!email && !!folder?.personalOf && folder.personalOf === String(email).toLowerCase()
+}
+
+// Quem pode mudar quem entra na pasta: administrador, ou o dono da pessoal.
+export function canShareFolder(folder, email) {
+  return isAdmin(email) || isPersonalOwner(folder, email)
+}
+
+// Nome que a pessoa vê: a própria é "Meus painéis"; a de outro, "Painéis de Fulano".
+function folderDisplayName(folder, email) {
+  if (!folder.personalOf) return folder.name
+  if (isPersonalOwner(folder, email)) return PERSONAL_FOLDER_NAME
+  return `Painéis de ${folder.ownerName || folder.personalOf}`
+}
+
+// Pasta pessoal aparece para o dono e para quem ele liberou; as demais seguem
+// hasFolderAccess.
+function listedFor(folder, email) {
+  if (!folder.personalOf) return hasFolderAccess(folder, email)
+  const key = String(email ?? '').toLowerCase()
+  return folder.personalOf === key || (folder.accessEmails ?? []).includes(key)
+}
+
+export function ensurePersonalFolder(email, name) {
+  if (!email) return null
+  const key = String(email).toLowerCase()
+  const ws = loadWorkspace()
+  const existing = ws.folders.find((f) => f.personalOf === key)
+  if (existing) return existing
+  const folder = {
+    ...emptyFolder(genId('pessoal'), PERSONAL_FOLDER_NAME),
+    icon: 'User', order: -1, personalOf: key, ownerName: name || key,
+    accessEmails: [key], managers: [key], createdBy: key,
+  }
+  folder.dashboards.push({
+    id: genId('dash'), name: 'Meu painel', order: 0,
+    createdBy: key, createdAt: nowIso(), updatedBy: null, updatedAt: null,
+    tabs: [createWelcomeTab()],
+  })
+  ws.folders.push(folder)
+  saveWorkspace(ws)
+  logger.info(`[workspace] pasta pessoal criada para ${key}`)
+  return folder
 }
 
 // Gate grosso: sem isso, a pasta (e tudo dentro) nem aparece pro usuário.
@@ -244,6 +303,15 @@ export function canEditTabWidgets(folder, tab, email) {
   return (tab.access?.edit ?? []).includes(key)
 }
 
+// Pôr na pasta um conjunto do Data Hub com acesso de quem vê: quem gerencia a
+// pasta, ou quem edita os widgets de alguma guia dela. Isso não abre dado para
+// ninguém: cada pessoa só enxerga o conjunto se o lê no Data Hub.
+export function canAddSourcesToFolder(folder, email) {
+  if (!hasFolderAccess(folder, email)) return false
+  if (canManageFolder(folder, email)) return true
+  return (folder.dashboards ?? []).some((d) => (d.tabs ?? []).some((t) => canEditTabWidgets(folder, t, email)))
+}
+
 // Pra middlewares de permissão em server/index.mjs (requireFolderAccess/
 // requireFolderManager/requireTabEdit) — leitura pura, sem checar nada.
 export function getFolder(folderId) {
@@ -264,13 +332,16 @@ export function getTab(folderId, dashboardId, tabId) {
 // que o usuário pode ver.
 export function getWorkspaceTreeForUser(email) {
   const ws = loadWorkspace()
+  // A própria pasta pessoal primeiro, as de setor depois, as compartilhadas por último.
+  const rank = (f) => (!f.personalOf ? 1 : isPersonalOwner(f, email) ? 0 : 2)
   return ws.folders
-    .filter((f) => hasFolderAccess(f, email))
-    .sort((a, b) => a.order - b.order)
+    .filter((f) => listedFor(f, email))
+    .sort((a, b) => rank(a) - rank(b) || a.order - b.order)
     .map((f) => ({
       id: f.id,
-      name: f.name,
+      name: folderDisplayName(f, email),
       icon: f.icon,
+      personal: f.personalOf ? (isPersonalOwner(f, email) ? 'mine' : 'shared') : null,
       canManage: canManageFolder(f, email),
       dashboards: [...f.dashboards]
         .sort((a, b) => a.order - b.order)
@@ -283,9 +354,11 @@ export function getWorkspaceTreeForUser(email) {
 // está de fora não enxerga o conteúdo de uma pasta antes de ser liberado.
 export function listFolderCatalogForUser(email) {
   const ws = loadWorkspace()
+  // Pasta pessoal de outra pessoa não entra: não se pede acesso a ela.
   return [...ws.folders]
+    .filter((f) => !f.personalOf || listedFor(f, email))
     .sort((a, b) => a.order - b.order)
-    .map((f) => ({ id: f.id, name: f.name, icon: f.icon, hasAccess: hasFolderAccess(f, email) }))
+    .map((f) => ({ id: f.id, name: folderDisplayName(f, email), icon: f.icon, hasAccess: hasFolderAccess(f, email) }))
 }
 
 // Dashboard completa (guias + widgets), só com as guias que o usuário pode
@@ -301,7 +374,7 @@ export function getDashboardForUser(folderId, dashboardId, email) {
     .filter((t) => canViewTab(folder, t, email))
     .map((t) => ({ ...t, canEdit: canEditTabWidgets(folder, t, email) }))
   return {
-    folder: { id: folder.id, name: folder.name, canManage: canManageFolder(folder, email), isManager: isFolderManager(folder, email) },
+    folder: { id: folder.id, name: folderDisplayName(folder, email), canManage: canManageFolder(folder, email), isManager: isFolderManager(folder, email) },
     dashboard: { id: dashboard.id, name: dashboard.name, tabs, measures: dashboard.measures ?? [] },
   }
 }
@@ -310,12 +383,15 @@ export function getDashboardForUser(folderId, dashboardId, email) {
 // Lista completa (com accessEmails/managers reais) — só pra tela de gestão
 // de pastas (admin); a árvore de navegação (getWorkspaceTreeForUser) é
 // deliberadamente mais enxuta e já filtrada por acesso.
-export function listFoldersFull() {
+// Pastas pessoais de outras pessoas ficam fora (a lista do admin seria uma por
+// usuário); a do próprio admin entra, com o nome que ele vê.
+export function listFoldersFull(viewerEmail) {
   const ws = loadWorkspace()
   return ws.folders
+    .filter((f) => !f.personalOf || isPersonalOwner(f, viewerEmail))
     .sort((a, b) => a.order - b.order)
     .map((f) => ({
-      id: f.id, name: f.name, icon: f.icon, order: f.order,
+      id: f.id, name: folderDisplayName(f, viewerEmail), icon: f.icon, order: f.order,
       accessEmails: f.accessEmails, managers: f.managers,
       createdBy: f.createdBy, createdAt: f.createdAt, updatedBy: f.updatedBy, updatedAt: f.updatedAt,
       dashboards: f.dashboards.map((d) => ({ id: d.id, name: d.name })),
@@ -324,12 +400,13 @@ export function listFoldersFull() {
 
 // Uma pasta só, com accessEmails/managers reais — usado pelo botão de
 // engrenagem ao lado de cada pasta no menu (em vez de uma tela dedicada).
-export function getFolderFull(folderId) {
+export function getFolderFull(folderId, viewerEmail) {
   const ws = loadWorkspace()
   const folder = findFolder(ws, folderId)
   if (!folder) return null
   return {
-    id: folder.id, name: folder.name, icon: folder.icon, order: folder.order,
+    id: folder.id, name: folderDisplayName(folder, viewerEmail), icon: folder.icon, order: folder.order,
+    personalOf: folder.personalOf ?? null,
     accessEmails: folder.accessEmails, managers: folder.managers,
     createdBy: folder.createdBy, createdAt: folder.createdAt, updatedBy: folder.updatedBy, updatedAt: folder.updatedAt,
     dashboards: folder.dashboards.map((d) => ({ id: d.id, name: d.name })),
@@ -379,7 +456,13 @@ export function deleteFolder(folderId) {
 export function setFolderAccess(folderId, accessEmails, actorEmail) {
   const ws = loadWorkspace()
   const folder = requireFolder(ws, folderId)
-  folder.accessEmails = accessEmails === null ? null : normalizeEmails(accessEmails)
+  if (folder.personalOf) {
+    // Pessoal: só pessoas, uma a uma; o dono sempre fica.
+    if (accessEmails === null) throw new Error('Pasta pessoal não pode ser aberta a todos — libere as pessoas uma a uma.')
+    folder.accessEmails = normalizeEmails([folder.personalOf, ...accessEmails])
+  } else {
+    folder.accessEmails = accessEmails === null ? null : normalizeEmails(accessEmails)
+  }
   folder.updatedBy = actorEmail
   folder.updatedAt = nowIso()
   saveWorkspace(ws)

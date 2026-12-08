@@ -77,7 +77,7 @@ function allowedDomain() {
   return String(process.env.ALLOWED_DOMAIN || 'sebratel.com.br').trim().toLowerCase()
 }
 
-function datahubSecret() {
+export function datahubSecret() {
   const s = String(process.env.DATAHUB_SSO_SECRET ?? '').trim()
   if (s.length < MIN_DATAHUB_SECRET) return ''
   // O mesmo valor do segredo do Hub faria o token de um valer como o do outro.
@@ -256,7 +256,12 @@ export function verifyDatahubLaunchToken(token) {
   }
   if (!marcarUso(token, t.exp)) return recusa(`Este link de acesso já foi usado. ${ABRA_PELO_DATAHUB}`)
 
-  return { ok: true, email, name: nomeDe(p, email), via: 'datahub' }
+  // Papel de lá (desde 08/12/2026): admin ou master vira admin aqui (ver
+  // syncDatahubRole em accessLog.mjs). Token de um Data Hub antigo, sem esses
+  // campos, não mexe em papel nenhum (`undefined`).
+  const temPapel = Array.isArray(p.roles) || typeof p.master === 'boolean'
+  const datahubAdmin = temPapel ? (p.master === true || (Array.isArray(p.roles) && p.roles.includes('admin'))) : undefined
+  return { ok: true, email, name: nomeDe(p, email), via: 'datahub', datahubAdmin }
 }
 
 /**

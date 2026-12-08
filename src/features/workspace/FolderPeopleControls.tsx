@@ -41,11 +41,16 @@ function sameSet(a: Iterable<string>, b: Iterable<string>) {
   return x.size === y.size && [...x].every((v) => y.has(v))
 }
 
-export function FolderPeople({ folder, known, onSave }: {
+export function FolderPeople({ folder, known, onSave, mode = 'admin' }: {
   folder: Folder
   known: KnownUsers
   onSave: (next: { accessEmails: string[] | null; managers: string[] }) => Promise<void>
+  // 'share': pasta pessoal, aberta pelo dono — só a coluna Acesso, sem
+  // "aberta a todos" nem gerente (ver setFolderAccess no servidor).
+  mode?: 'admin' | 'share'
 }) {
+  const share = mode === 'share'
+  const owner = folder.personalOf ?? null
   const initialOpen = folder.accessEmails === null
   const [open, setOpen] = useState(initialOpen)
   const [access, setAccess] = useState<Set<string>>(() => new Set(folder.accessEmails ?? []))
@@ -71,7 +76,9 @@ export function FolderPeople({ folder, known, onSave }: {
     return [...unknown, ...[...withSomething, ...rest].map((u) => ({ ...u, known: true }))]
   }, [known.users, folder.accessEmails, folder.managers])
 
-  const hasAccess = (email: string, role?: string) => open || role === 'admin' || managers.has(email) || access.has(email)
+  const hasAccess = (email: string, role?: string) => share
+    ? email === owner || access.has(email)
+    : open || role === 'admin' || managers.has(email) || access.has(email)
   const q = normalize(query.trim())
   const visible = rows.filter((r) => {
     if (q && !normalize(r.name).includes(q) && !r.email.includes(q)) return false
@@ -109,12 +116,13 @@ export function FolderPeople({ folder, known, onSave }: {
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-gray-500"><Users size={11} /> Pessoas da pasta</span>
+        <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-gray-500"><Users size={11} /> {share ? 'Compartilhar' : 'Pessoas da pasta'}</span>
         <span className="text-[10px] text-gray-500">
-          {accessCount === null ? 'todos com acesso' : `${accessCount} com acesso`} · {managers.size} {managers.size === 1 ? 'gerente' : 'gerentes'}
+          {accessCount === null ? 'todos com acesso' : `${accessCount} com acesso`}{share ? '' : ` · ${managers.size} ${managers.size === 1 ? 'gerente' : 'gerentes'}`}
         </span>
       </div>
 
+      {!share && (
       <div className="flex flex-wrap items-center gap-1.5">
         <button type="button" onClick={() => setOpen(false)} className={pillCls(!open)}><Lock size={11} /> Restrita</button>
         <button type="button" onClick={() => setOpen(true)} className={pillCls(open)}><Globe size={11} /> Aberta a todos</button>
@@ -122,6 +130,7 @@ export function FolderPeople({ folder, known, onSave }: {
           {open ? 'Qualquer pessoa logada vê a pasta.' : 'Só quem estiver marcado em Acesso (e administradores) vê a pasta.'}
         </span>
       </div>
+      )}
 
       {known.error ? (
         <p className="text-[11px] text-risk-critical">{known.error}</p>
@@ -151,7 +160,7 @@ export function FolderPeople({ folder, known, onSave }: {
                 className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-gray-500"
               />
             </label>
-            {(['all', 'access', 'managers'] as const).map((f) => (
+            {(share ? (['all', 'access'] as const) : (['all', 'access', 'managers'] as const)).map((f) => (
               <button key={f} type="button" onClick={() => setFilter(f)} className={cn(pillCls(filter === f), 'shrink-0 py-1')}>
                 {f === 'all' ? 'Todos' : f === 'access' ? 'Com acesso' : 'Gerentes'}
               </button>
@@ -159,10 +168,10 @@ export function FolderPeople({ folder, known, onSave }: {
           </div>
 
           <div className="overflow-hidden rounded-lg border border-app-border">
-            <div className="grid grid-cols-[1fr_4rem_4rem] items-center gap-2 border-b border-app-border bg-app-surface px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-500">
+            <div className={cn('grid items-center gap-2 border-b border-app-border bg-app-surface px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-gray-500', share ? 'grid-cols-[1fr_4rem]' : 'grid-cols-[1fr_4rem_4rem]')}>
               <span>Pessoa</span>
               <span className="text-center" title="Vê a pasta e as guias liberadas para ela">Acesso</span>
-              <span className="flex items-center justify-center gap-1" title="Cria dashboards e libera o acesso das guias desta pasta"><ShieldCheck size={10} /> Gerente</span>
+              {!share && <span className="flex items-center justify-center gap-1" title="Cria dashboards e libera o acesso das guias desta pasta"><ShieldCheck size={10} /> Gerente</span>}
             </div>
             <div className="max-h-72 divide-y divide-app-border/60 overflow-y-auto scrollbar-thin">
               {visible.length === 0 && (
@@ -175,15 +184,17 @@ export function FolderPeople({ folder, known, onSave }: {
                 const isManager = managers.has(r.email)
                 // Acesso implícito: pasta aberta, administrador ou gerente
                 // sempre veem — a caixa fica marcada e travada, com o motivo.
-                const implied = open ? 'Pasta aberta: todo mundo vê.' : isAdmin ? 'Administrador sempre vê a pasta.' : isManager ? 'Gerente sempre vê a pasta.' : null
+                const implied = share
+                  ? (r.email === owner ? 'A pasta é sua.' : null)
+                  : open ? 'Pasta aberta: todo mundo vê.' : isAdmin ? 'Administrador sempre vê a pasta.' : isManager ? 'Gerente sempre vê a pasta.' : null
                 const accessOn = implied ? true : access.has(r.email)
                 return (
-                  <div key={r.email} className={cn('grid grid-cols-[1fr_4rem_4rem] items-center gap-2 px-3 py-1.5', !r.known && 'bg-risk-high/5')}>
+                  <div key={r.email} className={cn('grid items-center gap-2 px-3 py-1.5', share ? 'grid-cols-[1fr_4rem]' : 'grid-cols-[1fr_4rem_4rem]', !r.known && 'bg-risk-high/5')}>
                     <div className="min-w-0">
                       <p className="flex items-center gap-1.5 truncate text-[12px] text-gray-100">
                         {!r.known && <AlertTriangle size={11} className="shrink-0 text-risk-high" />}
                         <span className="truncate">{r.known ? r.name : r.email}</span>
-                        {isAdmin && <span className="shrink-0 text-[9px] font-bold uppercase text-brand-blue">admin</span>}
+                        {isAdmin && !share && <span className="shrink-0 text-[9px] font-bold uppercase text-brand-blue">admin</span>}
                       </p>
                       <p className="truncate text-[10px] text-gray-500">{r.known ? r.email : 'nunca entrou no sistema com este e-mail'}</p>
                     </div>
@@ -197,6 +208,7 @@ export function FolderPeople({ folder, known, onSave }: {
                         className="h-4 w-4 accent-brand-blue disabled:opacity-50"
                       />
                     </span>
+                    {!share && (
                     <span className="flex justify-center" title={!r.known ? 'Só quem já entrou no sistema pode ser gerente.' : undefined}>
                       <input
                         type="checkbox"
@@ -207,13 +219,16 @@ export function FolderPeople({ folder, known, onSave }: {
                         className="h-4 w-4 accent-brand-blue disabled:opacity-40"
                       />
                     </span>
+                    )}
                   </div>
                 )
               })}
             </div>
           </div>
           <p className="text-[10px] leading-snug text-gray-500">
-            Gerente cria dashboards e libera o acesso das guias desta pasta, sem precisar ser administrador — e sempre vê a pasta.
+            {share
+              ? 'Quem você marcar vê esta pasta no menu, só as guias abertas. Para alguém editar uma guia, libere em Gerenciar abas.'
+              : 'Gerente cria dashboards e libera o acesso das guias desta pasta, sem precisar ser administrador — e sempre vê a pasta.'}
           </p>
         </>
       )}

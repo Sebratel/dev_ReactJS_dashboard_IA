@@ -147,9 +147,38 @@ export function setUserRole(email, role) {
     const otherAdmins = Object.keys(users).filter((k) => k !== key && resolveRole(users, k) === 'admin')
     if (otherAdmins.length === 0) throw new Error('Não é possível remover o último administrador.')
   }
-  users[key] = { ...users[key], role }
+  // Decisão de alguém na aba Acessos: deixa de ser um papel "do Data Hub" (ver
+  // syncDatahubRole) — uma promoção feita aqui nunca é desfeita por lá.
+  const { roleSource: _src, ...rest } = users[key]
+  users[key] = { ...rest, role }
   saveJson(USERS_PATH, users)
   return { ...users[key], online: Date.now() - new Date(users[key].lastSeenAt).getTime() <= ONLINE_THRESHOLD_MS }
+}
+
+// Papel vindo do Data Hub (menu "Painéis", desde 08/12/2026): admin ou master
+// de lá entra como admin aqui. O papel dado assim fica marcado
+// `roleSource: 'datahub'`, e só esse o Data Hub tira — quem deixou de ser
+// admin lá volta a Padrão na próxima entrada. Promoção feita na aba Acessos
+// (sem a marca) nunca é desfeita por aqui, e o último admin não sai.
+// Devolve o papel novo quando mudou; null quando ficou como estava.
+export function syncDatahubRole(email, datahubAdmin) {
+  const key = String(email).toLowerCase()
+  const users = loadJson(USERS_PATH, {})
+  const u = users[key]
+  if (!u) return null
+  const role = resolveRole(users, key)
+  if (datahubAdmin && role !== 'admin') {
+    users[key] = { ...u, role: 'admin', roleSource: 'datahub' }
+  } else if (!datahubAdmin && role === 'admin' && u.roleSource === 'datahub') {
+    const otherAdmins = Object.keys(users).filter((k) => k !== key && resolveRole(users, k) === 'admin')
+    if (otherAdmins.length === 0) return null
+    const { roleSource: _src, ...rest } = u
+    users[key] = { ...rest, role: 'standard' }
+  } else {
+    return null
+  }
+  saveJson(USERS_PATH, users)
+  return users[key].role
 }
 
 export function appendAuditLog({ email, name, action, target, meta }) {

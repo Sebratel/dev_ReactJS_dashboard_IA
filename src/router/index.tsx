@@ -88,7 +88,10 @@ function DashboardRedirect() {
   }
   if (!folders || loading) return <PageLoader />
 
-  const firstWithDashboard = folders.find((f) => f.dashboards.length > 0)
+  // Entra nos indicadores da área (pasta de setor); a pasta pessoal ("Meus
+  // painéis", primeira do menu) só quando não há outra.
+  const firstWithDashboard = folders.find((f) => !f.personal && f.dashboards.length > 0)
+    ?? folders.find((f) => f.dashboards.length > 0)
   if (!firstWithDashboard) return <Navigate to="/manual" replace />
   return <Navigate to={`/dashboard/${firstWithDashboard.id}/${firstWithDashboard.dashboards[0].id}`} replace />
 }

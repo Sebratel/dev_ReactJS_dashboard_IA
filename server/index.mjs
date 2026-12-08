@@ -41,7 +41,7 @@ import { testConnection, listProviderModels } from './aiProvider.mjs'
 import { explainWidgetData } from './aiInsight.mjs'
 import { listCommentsForWidget, addComment, deleteComment, commentCountsByWidget } from './widgetComments.mjs'
 import {
-  getFolder, getTab, hasFolderAccess, canManageFolder, canEditTabWidgets, canAddSourcesToFolder,
+  getFolder, getTab, hasFolderAccess, canManageFolder, canEditTabWidgets, canAddSourcesToFolder, canShareFolder, ensurePersonalFolder,
   getWorkspaceTreeForUser, getDashboardForUser, listFoldersFull, getFolderFull, listFolderCatalogForUser,
   createFolder, updateFolder, deleteFolder, setFolderAccess, grantFolderAccess, setFolderManagers, listFolderMembers,
   createDashboard, updateDashboard, deleteDashboard, saveDashboardFull, saveTabWidgets, setTabAccess,
@@ -50,7 +50,7 @@ import {
 } from './workspace.mjs'
 import { acquireTabLock, releaseTabLock, blockingTabLock, listTabLocks, normalizeClientId } from './tabLocks.mjs'
 import {
-  isAdmin, touchUser, listUsers, setUserRole, appendAuditLog, listAuditLog, ONLINE_THRESHOLD_MS,
+  isAdmin, touchUser, listUsers, setUserRole, syncDatahubRole, appendAuditLog, listAuditLog, ONLINE_THRESHOLD_MS,
   isManualPending, markManualSeen,
 } from './accessLog.mjs'
 import { listRequests, latestRequestsByFolder, getRequest, createRequest, decideRequest } from './accessRequests.mjs'
@@ -375,6 +375,15 @@ app.post('/api/auth/hub', (req, res) => {
   const session = createSession(user, { accessToken: null, refreshToken: null, expiresAt: 0 }, { via: r.via, ttlMs: HUB_SESSION_TTL_MS })
   touchUser(user.email, user.name)
   appendAuditLog({ email: user.email, name: user.name, action: 'auth.login', target: user.email, meta: { via: r.via } })
+  // Admin ou master do Data Hub entra como admin aqui (e quem deixou de ser lá
+  // volta a Padrão, se foi o Data Hub que deu o papel) — ver syncDatahubRole.
+  if (r.datahubAdmin !== undefined) {
+    const novo = syncDatahubRole(user.email, r.datahubAdmin)
+    if (novo) {
+      appendAuditLog({ email: user.email, name: user.name, action: 'user.role.datahub', target: user.email, meta: { role: novo } })
+      logger.info(`[auth] papel de ${user.email} sincronizado com o Data Hub: ${novo}`)
+    }
+  }
   res.json({
     token: session.id,
     expiresAt: new Date(session.expiresAt).toISOString(),
@@ -429,6 +438,16 @@ function requireFolderManager() {
     const folder = getFolder(req.params.fid)
     if (!folder) return res.status(404).json({ error: 'Pasta não encontrada.' })
     if (!canManageFolder(folder, req.user.email)) return res.status(403).json({ error: 'Só administradores ou o gerente desta pasta podem fazer isso.' })
+    next()
+  }
+}
+
+// Quem muda quem entra na pasta: admin, ou o dono da pasta pessoal.
+function requireFolderSharer() {
+  return (req, res, next) => {
+    const folder = getFolder(req.params.fid)
+    if (!folder) return res.status(404).json({ error: 'Pasta não encontrada.' })
+    if (!canShareFolder(folder, req.user.email)) return res.status(403).json({ error: 'Acesso restrito a administradores.' })
     next()
   }
 }
@@ -1136,6 +1155,8 @@ app.delete('/api/widget-comments/:id', requireAuth(), (req, res) => {
 // menu lateral. Cada pasta vem anotada com `canManage` pro front decidir se
 // mostra os controles de admin/gerente daquela pasta.
 app.get('/api/workspace/tree', requireAuth(), (req, res) => {
+  // Todo mundo monta: a pasta pessoal nasce aqui, na primeira vez.
+  ensurePersonalFolder(req.user.email, req.user.name)
   res.json({ folders: getWorkspaceTreeForUser(req.user.email) })
 })
 
@@ -1201,14 +1222,20 @@ app.delete('/api/workspace/folders/:fid/dashboards/:did/tabs/:tid/lock', require
 
 // Lista completa (accessEmails/managers reais) — só pra tela de gestão de
 // pastas (admin). A árvore de navegação (/api/workspace/tree) é mais enxuta.
-app.get('/api/workspace/folders', requireAuth(), requireAdmin(), (_req, res) => {
-  res.json({ folders: listFoldersFull() })
+app.get('/api/workspace/folders', requireAuth(), requireAdmin(), (req, res) => {
+  res.json({ folders: listFoldersFull(req.user.email) })
+})
+
+// Pessoas que já entraram (nome e e-mail, nada mais) — de onde o dono de uma
+// pasta pessoal escolhe com quem compartilhar.
+app.get('/api/workspace/people', requireAuth(), (_req, res) => {
+  res.json({ people: listUsers().map((u) => ({ email: u.email, name: u.name })) })
 })
 
 // Uma pasta só, com accessEmails/managers reais — alimenta o botão de
-// engrenagem ao lado da pasta no menu.
-app.get('/api/workspace/folders/:fid', requireAuth(), requireAdmin(), (req, res) => {
-  const folder = getFolderFull(req.params.fid)
+// engrenagem ao lado da pasta no menu. Admin, ou o dono da pasta pessoal.
+app.get('/api/workspace/folders/:fid', requireAuth(), requireFolderSharer(), (req, res) => {
+  const folder = getFolderFull(req.params.fid, req.user.email)
   if (!folder) return res.status(404).json({ error: 'Pasta não encontrada.' })
   res.json({ folder })
 })
@@ -1244,7 +1271,8 @@ app.delete('/api/workspace/folders/:fid', requireAuth(), requireAdmin(), (req, r
 })
 
 // accessEmails: null = pasta aberta a qualquer autenticado; lista = só esses.
-app.put('/api/workspace/folders/:fid/access', requireAuth(), requireAdmin(), (req, res) => {
+// Admin, ou o dono da pasta pessoal (só lista; ver setFolderAccess).
+app.put('/api/workspace/folders/:fid/access', requireAuth(), requireFolderSharer(), (req, res) => {
   try {
     const emails = (req.body || {}).accessEmails
     const folder = setFolderAccess(req.params.fid, emails === null ? null : (emails || []), req.user.email)

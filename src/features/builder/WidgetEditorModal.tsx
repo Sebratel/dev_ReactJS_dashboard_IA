@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   X, Eye, Plus, Minus, Gauge, BarChart3, BarChart2, BarChartBig, BarChartHorizontalBig,
   Combine, LineChart, AreaChart, PieChart, ScatterChart, Filter as FunnelIcon, Table2, TableProperties, ChevronDown, Type,
-  BarChart4, Sheet, RefreshCw, Trash2, ExternalLink,
+  BarChart4, Sheet, RefreshCw, Trash2, ExternalLink, DatabaseZap,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { ModalPortal } from '@/components/ui/ModalPortal'
@@ -22,6 +22,7 @@ import { WidgetFiltersEditor } from './WidgetFiltersEditor'
 import { PaletteEditor } from './PaletteEditor'
 import { fetchSheetSources, createSheetSource, deleteSheetSource, refreshSheetSource, ApiError as SheetApiError, type SheetSource } from './sheetSourceApi'
 import { OPERATOR_LABELS } from './conditionalFormat'
+import { DatahubCatalogDialog } from './datahub/DatahubCatalogDialog'
 import type { BlinkSpeed, ChartAnimationSpeed, ConditionalOperator, ConditionalRule, DataLabelFormat, MeasureConfig, MeasureDef, SourceTable, TabRelation, TableConditionalRule, TableRuleOperator, TextFormat, WidgetConfig, WidgetDataPoint, WidgetType } from './types'
 
 const TYPE_LABELS: Record<WidgetType, string> = {
@@ -119,6 +120,9 @@ interface Props {
   // recarrega o catálogo de fontes (GET /api/sources) pra ela aparecer no
   // seletor de fonte da aba Dados sem precisar fechar e reabrir o editor.
   onSourcesChanged?: () => Promise<void>
+  // Pasta da dashboard: com ela, a aba Dados oferece "Trazer do Data Hub"
+  // (ver DatahubCatalogDialog), que põe um conjunto na pasta sem sair daqui.
+  folderId?: string
   // "Tabela de medidas" da dashboard (ver MeasureDef) — alimenta o modo
   // "Medida salva" do MeasureWell em cada slot de medida.
   dashboardMeasures?: MeasureDef[]
@@ -860,8 +864,11 @@ export function filterLegendGroups(axisGroups: AxisFieldGroup[], dimensions: str
     .filter((g) => g.foreign || g.fields.length > 0)
 }
 
-export function WidgetEditorModal({ initial, newWidgetDefaults, onSave, onClose, onChange, onSourcesChanged, dashboardMeasures = [], relations = [] }: Props) {
+export function WidgetEditorModal({ initial, newWidgetDefaults, onSave, onClose, onChange, onSourcesChanged, folderId, dashboardMeasures = [], relations = [] }: Props) {
   const sources = getAllSources()
+  const [datahubOpen, setDatahubOpen] = useState(false)
+  // getAllSources() não é estado do React: força ler a lista nova.
+  const [, setSourcesRev] = useState(0)
   const currentEmail = useAuthStore((s) => s.user?.email ?? null)
   const isAdmin = useAuthStore((s) => s.isAdmin)
   const [tabView, setTabView] = useState<'dados' | 'modificadores' | 'formato'>('dados')
@@ -1221,6 +1228,17 @@ export function WidgetEditorModal({ initial, newWidgetDefaults, onSave, onClose,
                     })}
                   </div>
                 </Field>
+
+                {!isText && folderId && (
+                  <button
+                    type="button"
+                    onClick={() => setDatahubOpen(true)}
+                    className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-app-borderLight text-[11px] font-medium text-gray-300 transition-colors hover:border-brand-blue/60 hover:text-brand-blue"
+                    title="Pôr nesta pasta um conjunto que você lê no Data Hub"
+                  >
+                    <DatabaseZap size={12} /> Trazer do Data Hub
+                  </button>
+                )}
 
                 {isText && (
                   <Field label="Texto" info="Conteúdo livre exibido no widget, sem ligação com nenhuma fonte de dados — útil para instruções, avisos ou explicações.">
@@ -1850,6 +1868,21 @@ export function WidgetEditorModal({ initial, newWidgetDefaults, onSave, onClose,
           </div>
         </div>
       </div>
+      {datahubOpen && folderId && (
+        <DatahubCatalogDialog
+          folderId={folderId}
+          onClose={() => setDatahubOpen(false)}
+          onAdded={async (sourceKey) => {
+            await onSourcesChanged?.()
+            setSourcesRev((n) => n + 1)
+            // Widget ainda sem campo escolhido: já passa a usar o conjunto
+            // trazido. Com campos, a fonte nova só entra na lista.
+            const empty = !draft.dimensions?.length && !draft.measure && !draft.measures?.length
+              && !draft.columns?.length && !draft.matrixRows?.length
+            if (empty) switchSource(sourceKey)
+          }}
+        />
+      )}
     </ModalPortal>
   )
 }

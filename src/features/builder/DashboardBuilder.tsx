@@ -946,6 +946,7 @@ export function DashboardBuilder({ folderId, dashboardId }: { folderId: string; 
           onClose={closeWidgetModal}
           onChange={setPreviewWidget}
           onSourcesChanged={refreshSources}
+          folderId={folderId}
         />
       )}
       {filterModalOpen && <FilterEditorModal onSave={addFilter} onClose={() => setFilterModalOpen(false)} />}
@@ -1003,6 +1004,7 @@ export function DashboardBuilder({ folderId, dashboardId }: { folderId: string; 
           tabLabel={tabLabel}
           onSaveTurn={aiSave.saveTurn}
           onUndoTurn={aiSave.undoTurn}
+          onSourcesChanged={refreshSources}
           onClose={() => { setAiPanelOpen(false); setAiInitialPrompt(undefined) }}
         />
       )}

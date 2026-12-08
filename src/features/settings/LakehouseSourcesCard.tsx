@@ -17,7 +17,7 @@
 // Data Hub na hora.
 import { useEffect, useRef, useState } from 'react'
 import {
-  Waypoints, Plus, Pencil, Trash2, Loader2, AlertTriangle, RefreshCw, FolderCog, X, Play, KeyRound,
+  Waypoints, Plus, Pencil, Trash2, Loader2, AlertTriangle, RefreshCw, FolderCog, X, Play, KeyRound, UserCheck,
 } from 'lucide-react'
 import { Card } from '@/components/ui/Card'
 import { cn } from '@/utils/cn'
@@ -76,6 +76,8 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
   onClose: () => void
 }) {
   const isEdit = !!initial
+  // Acesso de quem vê: não há token nem endereço para trocar — só o nome.
+  const delegated = initial?.auth === 'user'
   const [label, setLabel] = useState(initial?.label ?? '')
   const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? defaultBaseUrl)
   const [datasetSlug, setDatasetSlug] = useState(initial?.datasetSlug ?? '')
@@ -89,7 +91,7 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
 
   // Criar exige token; editar pode reusar o que já está salvo.
   const canTest = datasetSlug.trim().length > 0 && (isEdit || token.trim().length > 0)
-  const canSave = label.trim().length > 0 && canTest
+  const canSave = label.trim().length > 0 && (delegated || canTest)
 
   // Colar a URL inteira do curl no campo de dataset já preenche tudo — é como
   // a credencial chega na mão de quem vai integrar. O servidor também aceita a
@@ -130,7 +132,9 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
     setSaving(true); setSaveError(null)
     try {
       const payload = { label, baseUrl, datasetSlug, readMode, ...(token.trim() ? { token: token.trim() } : {}) }
-      const saved = isEdit ? await updateLakehouseSource(initial.id, payload) : await createLakehouseSource(payload)
+      const saved = delegated && initial
+        ? await updateLakehouseSource(initial.id, { label })
+        : isEdit ? await updateLakehouseSource(initial.id, payload) : await createLakehouseSource(payload)
       onSaved(saved)
     } catch (e) {
       setSaveError(e instanceof ApiError ? e.message : 'Erro inesperado ao salvar.')
@@ -147,6 +151,22 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
           <h2 className="text-sm font-bold text-gray-100">{isEdit ? 'Editar fonte do Data Hub' : 'Nova fonte do Data Hub'}</h2>
           <button onClick={onClose} className="h-7 w-7 flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-200"><X size={14} /></button>
         </div>
+        {delegated ? (
+          <div className="p-5 space-y-3">
+            <label className="block">
+              <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">Nome (como aparece no Builder)</span>
+              <input value={label} onChange={(e) => setLabel(e.target.value)} className={cn(inputCls, 'mt-1')} />
+            </label>
+            <p className="flex items-start gap-1.5 text-[11px] leading-snug text-gray-400">
+              <UserCheck size={12} className="mt-0.5 shrink-0 text-emerald-400" />
+              <span>
+                Conjunto <span className="font-mono text-gray-300">{initial.datasetSlug}</span> com acesso de quem vê: cada
+                pessoa lê com a própria permissão no Data Hub, sem token. Aqui só muda o nome.
+              </span>
+            </p>
+            {saveError && <p className="text-[11px] text-risk-critical">{saveError}</p>}
+          </div>
+        ) : (
         <div className="p-5 space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
@@ -202,6 +222,7 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
 
           {saveError && <p className="text-[11px] text-risk-critical">{saveError}</p>}
         </div>
+        )}
         <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-app-border sticky bottom-0 bg-app-card">
           <button onClick={onClose} className="px-3.5 py-2 rounded-lg border border-app-border text-xs text-gray-300 hover:border-app-borderLight">Cancelar</button>
           <button onClick={save} disabled={!canSave || saving} className="px-3.5 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-brand-blueLight disabled:opacity-50">
@@ -230,6 +251,7 @@ function SourceRow({ source, isAdmin, canManage, allFolders, onEdit, onDelete, o
   const [syncing, setSyncing] = useState(false)
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
   const direct = source.readMode === 'direct'
+  const delegated = source.auth === 'user'
   // Cópia cortada no teto de linhas: o Data Hub informou mais do que veio.
   const cut = !direct && source.rowTotal != null && source.rowCount != null && source.rowTotal > source.rowCount
 
@@ -279,9 +301,11 @@ function SourceRow({ source, isAdmin, canManage, allFolders, onEdit, onDelete, o
         <span
           className="text-[10px] font-semibold px-2 py-1 rounded shrink-0 flex items-center gap-1"
           style={{ color: '#a855f7', background: '#a855f715' }}
-          title={direct ? 'Leitura direta: os painéis consultam o Data Hub na hora, nada é copiado' : 'Cópia local: a tabela é copiada para cá a cada atualização'}
+          title={delegated
+            ? 'Acesso de quem vê: cada pessoa lê com a própria permissão no Data Hub, sem token'
+            : direct ? 'Leitura direta: os painéis consultam o Data Hub na hora, nada é copiado' : 'Cópia local: a tabela é copiada para cá a cada atualização'}
         >
-          <Waypoints size={10} /> Data Hub · {direct ? 'direta' : 'cópia'}
+          {delegated ? <UserCheck size={10} /> : <Waypoints size={10} />} Data Hub · {delegated ? 'acesso de quem vê' : direct ? 'direta' : 'cópia'}
         </span>
         {source.folderIds && (
           <span
@@ -333,7 +357,11 @@ function SourceRow({ source, isAdmin, canManage, allFolders, onEdit, onDelete, o
           <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-[10px] text-gray-500">
             <div><dt className="inline font-semibold">Chave no Builder: </dt><dd className="inline font-mono">dhub:{source.id}</dd></div>
             <div><dt className="inline font-semibold">Endereço: </dt><dd className="inline font-mono">{source.baseUrl}</dd></div>
-            <div className="flex items-center gap-1"><KeyRound size={10} /> <dt className="font-semibold">Token: </dt><dd className="font-mono">{source.tokenHint ?? '—'}</dd></div>
+            {delegated ? (
+              <div className="flex items-center gap-1"><UserCheck size={10} /> <dt className="font-semibold">Acesso: </dt><dd>o de quem vê, no Data Hub</dd></div>
+            ) : (
+              <div className="flex items-center gap-1"><KeyRound size={10} /> <dt className="font-semibold">Token: </dt><dd className="font-mono">{source.tokenHint ?? '—'}</dd></div>
+            )}
             {source.createdBy && <div><dt className="inline font-semibold">Cadastrada por: </dt><dd className="inline">{source.createdBy}</dd></div>}
           </dl>
         </div>

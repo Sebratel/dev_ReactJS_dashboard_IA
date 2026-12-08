@@ -24,6 +24,9 @@ export interface LakehouseSource {
   hasToken: boolean
   enabled: boolean
   readMode: ReadMode
+  // 'user': acesso de quem vê — trazida pelo catálogo do Data Hub, sem token;
+  // cada pessoa lê com a própria permissão de lá. 'token': o jeito antigo.
+  auth: 'user' | 'token'
   refreshMode: 'realtime' | 'scheduled'
   refreshMinutes: number
   lastRunAt: string | null

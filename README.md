@@ -883,7 +883,7 @@ docker compose up -d --build
 | Login (runtime) | `FIREBASE_PROJECT_ID` (derivado do `VITE_` no compose) `ALLOWED_DOMAIN` `ADMIN_EMAILS` `SESSION_TTL_DAYS` | sim |
 | Cifra | `SECRETS_KEY` | não — gerada sozinha, mas **idêntica em `backend` e `scheduler`** |
 | Publicação | `WEB_PORT` | **sim — o deploy para sem ela** |
-| Data Hub | `DHUB_BASE_URL` `DHUB_PAGE_SIZE` `DHUB_MAX_ROWS` `DHUB_TIMEOUT_MS` `DHUB_COPY_MAX_MB` `DHUB_QUERY_CACHE_SECONDS` `DHUB_QUERY_CONCURRENCY` `DHUB_QUERY_TIMEOUT_MS` | não |
+| Data Hub | `DHUB_BASE_URL` `DHUB_PAGE_SIZE` `DHUB_MAX_ROWS` `DHUB_TIMEOUT_MS` `DHUB_COPY_MAX_MB` `DHUB_QUERY_CACHE_SECONDS` `DHUB_QUERY_CONCURRENCY` `DHUB_QUERY_TIMEOUT_MS` `DHUB_CATALOG_CACHE_SECONDS` | não |
 | ETL | `ETL_BASE_INTERVAL_MINUTES` `ETL_RUN_ON_START` | não |
 
 **As `VITE_*` são gravadas dentro do bundle pelo Vite, em tempo de build.**
@@ -1007,6 +1007,7 @@ npm run test:auth     # 21 casos — verificação do ID token do Firebase
 npm run test:ai       # 95 casos — adaptadores dos três provedores, a retomada de conversa, as preferências do pedido e o ajuste de um widget
 npm run test:access   # 32 casos — papel no primeiro acesso, manual pendente, pedidos de acesso
 npm run test:direct   # 125 casos — leitura direta no Data Hub × cópia local, filtro por clique nos dois modos, tráfego e ETL
+npm run test:datahub  # 33 casos — acesso de quem vê: token de delegação, catálogo de cada um, trazer para a pasta, revogação
 npm run test:locks    # 63 casos — bloqueio por guia, gravação guia por guia, página antiga barrada, medidas uma a uma, duplicar dashboard
 npm run test:click    # 43 casos — lógica do filtro por clique: condições, Ctrl, quem se filtra, o que acende
 ```

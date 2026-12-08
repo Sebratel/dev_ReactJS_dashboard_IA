@@ -77,7 +77,7 @@ function allowedDomain() {
   return String(process.env.ALLOWED_DOMAIN || 'sebratel.com.br').trim().toLowerCase()
 }
 
-function datahubSecret() {
+export function datahubSecret() {
   const s = String(process.env.DATAHUB_SSO_SECRET ?? '').trim()
   if (s.length < MIN_DATAHUB_SECRET) return ''
   // O mesmo valor do segredo do Hub faria o token de um valer como o do outro.

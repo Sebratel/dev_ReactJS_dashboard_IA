@@ -6,7 +6,7 @@
 //
 // Resposta de antes desta regra (sem `autoSave`) ou cortada no meio (conexão,
 // F5) não é salva sozinha: mostra o botão "Salvar na dashboard".
-import { AlertTriangle, Check, CheckCircle2, Loader2, Pencil, RotateCcw, Save, Sigma, Undo2, Wand2 } from 'lucide-react'
+import { AlertTriangle, Check, CheckCircle2, Filter, Loader2, Pencil, RotateCcw, Save, Sigma, Undo2, Wand2 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import type { MeasureDef } from '../types'
 import type { ChatTurn } from './aiChatStore'
@@ -23,7 +23,7 @@ function summarizeMeasure(m: MeasureDef): string {
 }
 
 export function hasDelivery(turn: ChatTurn): boolean {
-  return !!(turn.proposal?.widgets.length || turn.measureProposal?.measures.length || turn.measureUpdateProposal?.measures.length || turn.widgetUpdates?.length)
+  return !!(turn.proposal?.widgets.length || turn.proposal?.filters?.length || turn.measureProposal?.measures.length || turn.measureUpdateProposal?.measures.length || turn.widgetUpdates?.length)
 }
 
 export function AiTurnResult({ turn, tabLabel, onSave, onUndo }: {
@@ -37,6 +37,12 @@ export function AiTurnResult({ turn, tabLabel, onSave, onUndo }: {
   const created = turn.measureProposal?.measures ?? []
   const updated = turn.measureUpdateProposal?.measures ?? []
   const widgets = turn.proposal?.widgets ?? []
+  // Depois de salvo, só os filtros que entraram de fato (o repetido e o de
+  // quem não gerencia a dashboard ficam de fora — a nota diz por quê).
+  const proposedFilters = turn.proposal?.filters ?? []
+  const filters = auto?.filterIds && (auto.state === 'saved' || auto.state === 'undoing' || auto.state === 'undone')
+    ? proposedFilters.filter((f) => auto.filterIds!.includes(f.id))
+    : proposedFilters
   const adjusted = turn.widgetUpdates ?? []
   const where = tabLabel(auto?.tabId ?? auto?.updatedTabId ?? turn.tabId)
   // Resposta de antes desta regra já adicionada ao rascunho por "Adicionar".
@@ -58,7 +64,7 @@ export function AiTurnResult({ turn, tabLabel, onSave, onUndo }: {
         {state === 'undoing' && <><Loader2 size={12} className="animate-spin text-gray-400" /><span className="text-gray-200">Desfazendo…</span></>}
         {state === 'saved' && (
           <><CheckCircle2 size={13} className="text-emerald-500" />
-            <span className="text-gray-100">Salvo{(widgets.length || adjusted.length) && where ? <> na guia <span className="text-emerald-500">“{where}”</span></> : ' na dashboard'}</span></>
+            <span className="text-gray-100">Salvo{(widgets.length || adjusted.length || filters.length) && where ? <> na guia <span className="text-emerald-500">“{where}”</span></> : ' na dashboard'}</span></>
         )}
         {state === 'failed' && <><AlertTriangle size={13} className="text-risk-critical" /><span className="text-gray-100">Não foi salvo</span></>}
         {state === 'undone' && <><Undo2 size={12} className="text-gray-500" /><span className="text-gray-400">Desfeito — nada disto ficou na dashboard</span></>}
@@ -109,6 +115,18 @@ export function AiTurnResult({ turn, tabLabel, onSave, onUndo }: {
                 <li key={w.id} className="flex items-baseline gap-1.5 text-[11px] text-gray-200">
                   <span className="shrink-0 rounded bg-app-surface px-1.5 py-0.5 font-mono text-[9px] text-gray-400">{w.type}</span>
                   <span className="min-w-0 truncate">{w.title}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {filters.length > 0 && (
+          <div>
+            <p className="mb-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-gray-500"><Filter size={10} /> {filters.length} filtro(s) da guia</p>
+            <ul className="flex flex-wrap gap-1">
+              {filters.map((f) => (
+                <li key={f.id} title={`Campo ${f.field}`} className="rounded-md border border-app-border bg-app-surface px-1.5 py-0.5 text-[10px] text-gray-200">
+                  {f.label}{f.type === 'daterange' && <span className="text-gray-500"> · período</span>}
                 </li>
               ))}
             </ul>

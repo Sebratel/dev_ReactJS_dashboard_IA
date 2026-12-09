@@ -18,7 +18,7 @@ import {
   saveDashboardFull, saveDashboardMeasures, saveTabWidgets, ApiError,
 } from '@/features/workspace/workspaceApi'
 import type { DashboardTab, TabLockInfo } from '@/features/workspace/types'
-import { useAiChatStore, type AutoSaveResult, type ChatTurn } from './ai/aiChatStore'
+import { filterKey, useAiChatStore, type AutoSaveResult, type ChatTurn } from './ai/aiChatStore'
 import {
   blankTab, mergeMeasureList, placeWidgets, tabContent, toDashboardState,
   type DashboardState, type MeasureChanges,
@@ -118,10 +118,14 @@ export function useAiAutoSave({
   }, [folderId, dashboardId, setDashboard, setSavedDashboard])
 
   // Remove uma guia que nasceu pra uma resposta e ficou vazia no Desfazer.
-  const removeEmptyTab = useCallback(async (tabId: string) => {
+  // `latest`: a guia como o servidor acabou de devolvê-la. O snapshot só se
+  // atualiza no próximo render — logo depois de tirar os widgets, ele ainda
+  // os mostrava, e a guia vazia ficava (só não acontecia quando havia medidas
+  // a desfazer, porque a gravação delas dava tempo de o React renderizar).
+  const removeEmptyTab = useCallback(async (tabId: string, latest?: DashboardTab | null) => {
     const { savedDashboard: s } = snapshot()
     if (!s || !canManage) return
-    const saved = s.tabs.find((t) => t.id === tabId)
+    const saved = latest ?? s.tabs.find((t) => t.id === tabId)
     if (!saved || saved.widgets.length > 0 || saved.isWelcome) return
     const fresh = toDashboardState(await saveDashboardFull(folderId, dashboardId, {
       tabs: s.tabs.filter((t) => t.id !== tabId), changedTabIds: [], removedTabIds: [tabId], clientId,
@@ -160,9 +164,17 @@ export function useAiAutoSave({
         result.measuresDone = true
       }
 
-      // 2. Widgets, na guia do pedido.
+      // 2. Widgets e filtros da guia, na guia do pedido. Filtro é estrutura da
+      // dashboard: quem só edita os widgets de uma guia não cria filtro.
       const incoming = turn.proposal?.widgets ?? []
-      if (incoming.length && !result.widgetIds?.length) {
+      let incomingFilters = turn.proposal?.filters ?? []
+      if (incomingFilters.length && !canManage) {
+        result.notes!.push('Os filtros da guia sugeridos ficaram de fora: só o gerente da pasta ou um administrador cria filtro na guia.')
+        incomingFilters = []
+      }
+      // `widgetIds` existe (mesmo vazio) = este passo já foi gravado numa
+      // tentativa anterior.
+      if ((incoming.length || incomingFilters.length) && result.widgetIds === undefined) {
         const { dashboard: d, tab } = snapshot()
         if (!d) throw new Error('A dashboard ainda está carregando.')
         let target = d.tabs.find((t) => t.id === turn.tabId) ?? (tab && !tab.isWelcome ? tab : null)
@@ -175,12 +187,25 @@ export function useAiAutoSave({
         const lock = otherLock(target.id)
         if (lock) throw new Error(`A guia "${target.label}" está sendo editada por ${lock.self ? 'você, em outra janela' : lock.name} agora.`)
         const placed = placeWidgets(target.widgets, incoming)
-        const isNew = !snapshot().savedDashboard?.tabs.some((t) => t.id === target!.id)
-        await commitTab(target.id, (t) => ({ ...t, widgets: [...t.widgets, ...placed] }), created ?? (isNew ? target : undefined))
-        result.tabId = target.id
-        result.createdTab = isNew
+        // Filtro num campo que a guia já filtra (na tela ou no salvo) fica de
+        // fora — dois seletores do mesmo campo só confundem.
+        const savedTarget = snapshot().savedDashboard?.tabs.find((t) => t.id === target!.id)
+        const have = new Set([...target.filters, ...(savedTarget?.filters ?? [])].map(filterKey))
+        const addedFilters = incomingFilters.filter((f) => !have.has(filterKey(f)))
+        const repeated = incomingFilters.length - addedFilters.length
+        if (repeated) result.notes!.push(repeated === 1 ? '1 filtro sugerido já existia na guia e não foi repetido.' : `${repeated} filtros sugeridos já existiam na guia e não foram repetidos.`)
+        if (placed.length || addedFilters.length) {
+          const isNew = !snapshot().savedDashboard?.tabs.some((t) => t.id === target!.id)
+          await commitTab(target.id, (t) => {
+            const inTab = new Set(t.filters.map(filterKey))
+            return { ...t, widgets: [...t.widgets, ...placed], filters: [...t.filters, ...addedFilters.filter((f) => !inTab.has(filterKey(f)))] }
+          }, created ?? (isNew ? target : undefined))
+          result.tabId = target.id
+          result.createdTab = isNew
+          setActiveTabId(target.id)
+        }
         result.widgetIds = placed.map((w) => w.id)
-        setActiveTabId(target.id)
+        result.filterIds = addedFilters.map((f) => f.id)
       }
 
       // 3. Ajuste num widget que já existia ("Ajustar com IA"): troca a
@@ -226,11 +251,17 @@ export function useAiAutoSave({
     if (!auto || auto.state !== 'saved') return
     setAuto(chatKey, turnIndex, { ...auto, state: 'undoing', error: undefined })
     try {
-      if (auto.tabId && auto.widgetIds?.length) {
-        const ids = new Set(auto.widgetIds)
+      let undoneTab: DashboardTab | null = null
+      if (auto.tabId && (auto.widgetIds?.length || auto.filterIds?.length)) {
+        const ids = new Set(auto.widgetIds ?? [])
+        const filterIds = new Set(auto.filterIds ?? [])
         const { savedDashboard: s } = snapshot()
         if (s?.tabs.some((t) => t.id === auto.tabId)) {
-          await commitTab(auto.tabId, (t) => ({ ...t, widgets: t.widgets.filter((w) => !ids.has(w.id)) }))
+          undoneTab = await commitTab(auto.tabId, (t) => ({
+            ...t,
+            widgets: t.widgets.filter((w) => !ids.has(w.id)),
+            filters: t.filters.filter((f) => !filterIds.has(f.id)),
+          }))
         }
       }
       // Widget ajustado volta a ser o de antes (se ainda estiver na guia).
@@ -244,7 +275,7 @@ export function useAiAutoSave({
       if (auto.measureIds?.length || auto.previousMeasures?.length) {
         await commitMeasures({ upsert: auto.previousMeasures ?? [], remove: auto.measureIds ?? [] })
       }
-      if (auto.createdTab && auto.tabId) await removeEmptyTab(auto.tabId)
+      if (auto.createdTab && auto.tabId) await removeEmptyTab(auto.tabId, undoneTab)
       setAuto(chatKey, turnIndex, { ...auto, state: 'undone' })
     } catch (e) {
       setAuto(chatKey, turnIndex, { ...auto, state: 'saved', error: `Não deu para desfazer: ${errorText(e)}` })

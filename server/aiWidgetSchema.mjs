@@ -332,14 +332,83 @@ export const WIDGET_SCHEMA = {
   required: ['type', 'title'],
 }
 
+// ─── Filtros da guia (a barra de filtros, igual ao botão "Filtro") ──────
+// Diferente de widgetFilters (recorte FIXO de um widget): um filtro da guia é
+// um seletor que quem olha a dashboard usa, e vale para todos os widgets da
+// mesma fonte (e de fontes relacionadas). O tipo não é escolha do modelo: sai
+// do campo — data vira período, texto vira seleção múltipla — como no editor
+// manual (FilterEditorModal.tsx).
+export const MAX_TAB_FILTERS = 5
+
+export const TAB_FILTER_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    source: { type: 'string', description: 'Chave da fonte, como no catálogo.' },
+    field: { type: 'string', description: 'Campo de texto (categoria) ou de data do catálogo. Nunca um campo numérico.' },
+    label: { type: 'string', description: 'Nome curto exibido na barra de filtros (ex.: "Base", "Situação", "Período de admissão").' },
+  },
+  required: ['source', 'field', 'label'],
+}
+
 export const PROPOSE_TOOL_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    widgets: { type: 'array', items: WIDGET_SCHEMA, description: 'Os widgets propostos, na ordem em que devem aparecer.' },
+    widgets: { type: 'array', items: WIDGET_SCHEMA, description: 'Os widgets propostos, na ordem em que devem aparecer. Pode vir vazio só quando o pedido for apenas de filtros.' },
+    filters: {
+      type: 'array', items: TAB_FILTER_SCHEMA,
+      description: `Filtros da guia (a barra de filtros que quem olha usa para recortar os widgets). Até ${MAX_TAB_FILTERS}. Ver as instruções sobre quando incluir.`,
+    },
     summary: { type: 'string', description: 'Uma ou duas frases dizendo ao usuário o que você montou e por quê.' },
   },
   required: ['widgets', 'summary'],
+}
+
+// Valida os filtros da guia contra o catálogo REAL — mesma barreira de acesso
+// de validateWidget: fonte fora da conversa é recusada.
+export function validateTabFilters(filters, sources) {
+  const list = Array.isArray(filters) ? filters : []
+  const errors = []
+  if (list.length > MAX_TAB_FILTERS) errors.push(`No máximo ${MAX_TAB_FILTERS} filtros da guia — escolha os que mais ajudam a recortar.`)
+  const seen = new Set()
+  list.forEach((f, i) => {
+    const where = `filters[${i}]`
+    const source = sources.find((s) => s.key === f?.source)
+    if (!source) {
+      errors.push(`${where}: source ${JSON.stringify(f?.source)} não está disponível. Fontes desta conversa: ${sources.map((s) => s.key).join(', ') || '(nenhuma)'}.`)
+      return
+    }
+    const field = source.fields.find((x) => x.key === f.field)
+    if (!field) {
+      errors.push(`${where}: o campo ${JSON.stringify(f?.field)} não existe na fonte "${source.key}".`)
+      return
+    }
+    if (field.kind === 'number') {
+      errors.push(`${where}: "${field.key}" é numérico — filtro da guia é por categoria (texto) ou por período (data).`)
+      return
+    }
+    const key = `${source.key}\u0001${field.key}`
+    if (seen.has(key)) errors.push(`${where}: filtro repetido em "${field.key}".`)
+    seen.add(key)
+  })
+  return errors
+}
+
+// Formato do FilterConfig da guia (src/features/builder/types.ts), com id novo.
+export function normalizeTabFilters(filters, sources) {
+  const stamp = Date.now().toString(36)
+  return (Array.isArray(filters) ? filters : []).map((f, i) => {
+    const field = sources.find((s) => s.key === f.source)?.fields.find((x) => x.key === f.field)
+    const label = String(f.label ?? '').trim() || f.field
+    return {
+      id: `f-ai-${stamp}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      source: f.source,
+      field: f.field,
+      label,
+      type: field?.kind === 'date' ? 'daterange' : 'multiselect',
+    }
+  })
 }
 
 // ─── Ajustar UM widget que já existe (botão "Ajustar com IA") ────────────

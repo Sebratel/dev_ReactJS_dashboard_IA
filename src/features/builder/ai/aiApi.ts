@@ -5,7 +5,7 @@
 // esperar o modelo terminar. Não uso EventSource porque ele só faz GET — e o
 // turno precisa mandar a mensagem no corpo; então é fetch + leitura do corpo.
 import { apiFetch, ApiError } from '@/lib/apiClient'
-import type { MeasureDef, TabRelation, WidgetConfig } from '../types'
+import type { FilterConfig, MeasureDef, TabRelation, WidgetConfig } from '../types'
 
 export { ApiError }
 
@@ -37,10 +37,28 @@ export interface ResumeMessage {
   text: string
 }
 
+// Uma etapa do trabalho da IA, como o painel mostra (ver stepLabel em
+// server/aiAssistant.mjs). Chega duas vezes com o mesmo id: 'running' com o
+// rótulo, e depois 'done'/'error' com o resultado (`detail`). `warn`: deu
+// certo mas merece atenção ("sem dados").
+export type AiStepStatus = 'running' | 'done' | 'error'
+export interface AiStep {
+  id: string
+  label: string
+  status: AiStepStatus
+  // A ferramenta da etapa (ausente nas etapas que não são ferramenta, como a
+  // leitura do catálogo).
+  tool?: string
+  detail?: string | null
+  warn?: boolean
+}
+
 export type AiEvent =
   | { type: 'text'; text: string }
-  | { type: 'tool'; name: string }
-  | { type: 'widgets'; widgets: WidgetConfig[]; summary: string }
+  | { type: 'step'; id: string; status: AiStepStatus; tool?: string; label?: string; detail?: string | null; warn?: boolean }
+  // `filters`: filtros da guia que vêm junto dos widgets (servidor de antes
+  // desta regra não manda).
+  | { type: 'widgets'; widgets: WidgetConfig[]; filters?: FilterConfig[]; summary: string }
   | { type: 'measures'; measures: MeasureDef[]; summary: string }
   | { type: 'measureUpdates'; measures: MeasureDef[]; summary: string }
   // "Ajustar com IA": o widget escolhido, já com o ajuste (mesmo id e lugar).

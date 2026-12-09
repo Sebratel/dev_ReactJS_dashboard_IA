@@ -456,6 +456,60 @@ console.log('\n── Retomada de conversa ──')
   ok(a.sanitizeTarget({ widget: { title: 'sem id' } }) === null && a.sanitizeTarget(null) === null, 'widget escolhido inválido: pedido comum')
 }
 
+// ─── Filtros da guia que vêm junto dos widgets ────────────────────────
+// server/aiWidgetSchema.mjs › validateTabFilters/normalizeTabFilters: o
+// modelo sugere fonte + campo + rótulo; o tipo sai do campo (data = período,
+// texto = seleção), como no editor manual. Número, campo inventado e fonte
+// fora da conversa voltam como erro para a IA corrigir.
+{
+  console.log('\n── Filtros da guia (propose_widgets.filters) ──')
+  const s = await import(mod('aiWidgetSchema.mjs'))
+  const C = 'dhub:colab'
+  const sources = [{
+    key: C, label: 'Colaboradores',
+    fields: [
+      { key: 'Base Operacional', kind: 'dimension' }, { key: 'Situação', kind: 'dimension' },
+      { key: 'Data de admissão', kind: 'date' }, { key: 'Salário', kind: 'number' },
+    ],
+  }]
+  ok(s.PROPOSE_TOOL_SCHEMA.properties.filters?.items?.required?.join() === 'source,field,label', 'propose_widgets aceita `filters` com fonte, campo e rótulo')
+  const bons = [
+    { source: C, field: 'Base Operacional', label: 'Base' },
+    { source: C, field: 'Data de admissão', label: 'Período de admissão' },
+  ]
+  ok(s.validateTabFilters(bons, sources).length === 0, 'filtro de categoria e de data passam')
+  ok(s.validateTabFilters([{ source: C, field: 'Salário', label: 'Salário' }], sources).some((e) => /numérico/.test(e)), 'campo numérico é recusado')
+  ok(s.validateTabFilters([{ source: C, field: 'Cargo inventado', label: 'Cargo' }], sources).some((e) => /não existe/.test(e)), 'campo que não existe é recusado')
+  ok(s.validateTabFilters([{ source: 'dhub:outra', field: 'Situação', label: 'x' }], sources).some((e) => /não está disponível/.test(e)), 'fonte fora da conversa é recusada')
+  ok(s.validateTabFilters([bons[0], { ...bons[0], label: 'Base de novo' }], sources).some((e) => /repetido/.test(e)), 'o mesmo campo duas vezes é recusado')
+  const seis = Array.from({ length: 6 }, () => bons[0])
+  ok(s.validateTabFilters(seis, sources).some((e) => /No máximo/.test(e)), `mais de ${s.MAX_TAB_FILTERS} filtros é recusado`)
+  const norm = s.normalizeTabFilters([...bons, { source: C, field: 'Situação', label: '  ' }], sources)
+  ok(norm[0].type === 'multiselect' && norm[1].type === 'daterange', 'texto vira seleção múltipla; data vira período')
+  ok(norm.every((f) => /^f-ai-/.test(f.id)) && new Set(norm.map((f) => f.id)).size === 3, 'cada filtro ganha id próprio')
+  ok(norm[2].label === 'Situação', 'rótulo em branco cai no nome do campo')
+}
+
+// ─── Etapas que o painel mostra enquanto a IA trabalha ────────────────
+// server/aiAssistant.mjs › stepLabel/previewDetail/errorDetail: o que está
+// sendo feito, sobre o quê, e o resultado em poucas palavras.
+{
+  console.log('\n── Etapas do trabalho da IA ──')
+  const a = await import(mod('aiAssistant.mjs'))
+  const uma = { sources: [{ key: 'a', label: 'Colaboradores', fields: [] }], target: null }
+  const duas = { sources: [...uma.sources, { key: 'b', label: 'Protocolos', fields: [] }], target: null }
+  ok(a.stepLabel('field_values', { source: 'a', field: 'Situação' }, uma) === 'Conferindo os valores de “Situação”', 'valores de um campo, sem nome da fonte quando há uma só')
+  ok(a.stepLabel('field_values', { source: 'b', field: 'Status' }, duas).endsWith('em Protocolos'), 'com várias fontes, diz em qual')
+  ok(a.stepLabel('preview_widget', { widget: { title: 'Admissões por mês', type: 'line' } }, uma) === 'Testando “Admissões por mês” nos dados', 'teste de widget leva o título')
+  ok(a.stepLabel('propose_widgets', { widgets: [{}, {}, {}], filters: [{}, {}] }, uma) === 'Montando 3 widgets e 2 filtros da guia', 'entrega diz quantos widgets e filtros')
+  ok(a.stepLabel('propose_widgets', { widgets: [], filters: [{}] }, uma) === 'Montando 1 filtro da guia', 'pedido só de filtro')
+  ok(a.stepLabel('update_widget', {}, { ...uma, target: { widget: { title: 'Pizza' } } }) === 'Ajustando “Pizza”', 'ajuste leva o título do widget escolhido')
+  ok(a.previewDetail({ type: 'bar' }, { points: [] }).warn === true && a.previewDetail({ type: 'bar' }, { points: [] }).detail === 'sem dados', 'teste vazio fica marcado como "sem dados"')
+  ok(a.previewDetail({ type: 'kpi' }, { points: [{ label: 'total', value: 663 }] }).detail === '= 663', 'KPI mostra o valor')
+  ok(a.previewDetail({ type: 'table' }, { rows: [{}], total: 1500 }).detail === '1.500 linhas', 'tabela mostra o total de linhas')
+  ok(a.errorDetail('Corrija e chame propose_widgets de novo:\n  - filters[0]: o campo "X" não existe na fonte "a".') === 'filters[0]: o campo "X" não existe na fonte "a".', 'recusa mostra o motivo, não o "corrija e chame de novo"')
+}
+
 server.close()
 // Limpa a configuração de teste — só a que ESTE processo criou (se alguém
 // passou AI_CONFIG_PATH de fora, o arquivo é dele).

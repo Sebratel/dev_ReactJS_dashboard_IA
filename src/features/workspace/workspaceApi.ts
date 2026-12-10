@@ -93,6 +93,41 @@ export async function duplicateDashboard(folderId: string, dashboardId: string):
   return body.dashboard
 }
 
+// Fontes que não valem na pasta de destino (409, code 'sources'): o
+// administrador pode confirmar e mover liberando-as (`grantSources`).
+export class MoveSourcesError extends ApiError {
+  sources: string[]
+  canGrant: boolean
+  constructor(message: string, sources: string[], canGrant: boolean) {
+    super(409, message, 'sources')
+    this.sources = sources
+    this.canGrant = canGrant
+  }
+}
+
+export interface MovedDashboard {
+  folderId: string
+  folderName: string
+  dashboard: { id: string; name: string }
+  sourcesAdded: string[]
+}
+
+// Leva a dashboard para outra pasta — ver POST .../move em server/index.mjs.
+export async function moveDashboard(folderId: string, dashboardId: string, toFolderId: string, opts: { grantSources?: boolean } = {}): Promise<MovedDashboard> {
+  const res = await apiFetch(
+    `/api/workspace/folders/${enc(folderId)}/dashboards/${enc(dashboardId)}/move`,
+    jsonInit('POST', { toFolderId, grantSources: opts.grantSources === true }),
+  )
+  let body: any = null
+  try { body = await res.json() } catch { /* sem corpo */ }
+  if (!res.ok) {
+    const message = body?.error || `Erro ${res.status} no servidor.`
+    if (res.status === 409 && body?.code === 'sources') throw new MoveSourcesError(message, body.sources ?? [], !!body.canGrant)
+    throw new ApiError(res.status, message, body?.code)
+  }
+  return body as MovedDashboard
+}
+
 export async function deleteDashboard(folderId: string, dashboardId: string): Promise<void> {
   await parse(await apiFetch(`/api/workspace/folders/${enc(folderId)}/dashboards/${enc(dashboardId)}`, { method: 'DELETE' }))
 }

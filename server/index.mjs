@@ -47,6 +47,7 @@ import {
   createDashboard, updateDashboard, deleteDashboard, saveDashboardFull, saveTabWidgets, setTabAccess,
   findFoldersUsingQuery, getTabForUser, TabConflictError,
   saveDashboardMeasures, WorkspaceAccessError, duplicateDashboard, OutdatedClientError, getDashboardPulse,
+  moveDashboard, dashboardSourceKeys, folderNameFor,
 } from './workspace.mjs'
 import { acquireTabLock, releaseTabLock, blockingTabLock, listTabLocks, normalizeClientId } from './tabLocks.mjs'
 import {
@@ -1322,6 +1323,77 @@ app.post('/api/workspace/folders/:fid/dashboards/:did/duplicate', requireAuth(),
     const copy = duplicateDashboard(req.params.fid, req.params.did, req.user.email, req.user.name)
     appendAuditLog({ email: req.user.email, name: req.user.name, action: 'workspace.dashboard.duplicate', target: `${req.params.fid}/${copy.id}`, meta: { from: req.params.did } })
     res.json({ ok: true, dashboard: { id: copy.id, name: copy.name } })
+  } catch (e) {
+    res.status(400).json({ error: e.message })
+  }
+})
+
+// Move a dashboard para outra pasta: quem gerencia as DUAS. Antes de mover:
+// - guia sendo editada (por qualquer pessoa ou janela): 409. O bloqueio de
+//   edição é pelo caminho da pasta, e a tela aberta gravaria no lugar antigo;
+// - fonte do Data Hub que a dashboard usa e que não vale na pasta nova:
+//   · com acesso de quem vê: passa a valer lá também, sem perguntar, porque
+//     cada pessoa só lê o que já lê no Data Hub;
+//   · com token (quem entra na pasta lê tudo): só o administrador libera, e só
+//     confirmando (`grantSources: true`). Sem isso, 409 com a lista, para a
+//     tela perguntar (admin) ou explicar (gerente).
+app.post('/api/workspace/folders/:fid/dashboards/:did/move', requireAuth(), requireFolderManager(), (req, res) => {
+  const b = req.body || {}
+  const from = getFolder(req.params.fid)
+  const dashboard = from.dashboards.find((d) => d.id === req.params.did)
+  if (!dashboard) return res.status(404).json({ error: 'Dashboard não encontrada.' })
+  const to = typeof b.toFolderId === 'string' && b.toFolderId ? getFolder(b.toFolderId) : null
+  if (!to) return res.status(404).json({ error: 'Pasta de destino não encontrada.' })
+  if (to.id === from.id) return res.status(400).json({ error: 'A dashboard já está nesta pasta.' })
+  if (!canManageFolder(to, req.user.email)) {
+    return res.status(403).json({ error: 'Você só pode mover para uma pasta que gerencia.' })
+  }
+  const toName = folderNameFor(to, req.user.email)
+
+  const viewer = { email: req.user.email, clientId: normalizeClientId(b.clientId) }
+  const locks = listTabLocks(from.id, dashboard.id, viewer)
+  const lockedTabId = Object.keys(locks)[0]
+  if (lockedTabId) {
+    const lock = locks[lockedTabId]
+    const tab = dashboard.tabs.find((t) => t.id === lockedTabId)
+    return res.status(409).json({
+      code: 'locked',
+      error: lock.self
+        ? 'Saia da edição desta dashboard antes de movê-la.'
+        : `${lock.name} está editando a guia "${tab?.label ?? 'sem nome'}" agora. Mova quando terminar.`,
+    })
+  }
+
+  const byKey = new Map(listLakehouseSources().map((s) => [lakehouseSourceKey(s.id), s]))
+  const missing = dashboardSourceKeys(dashboard)
+    .map((k) => byKey.get(k))
+    .filter((s) => s && s.folderIds != null && !s.folderIds.includes(to.id))
+  const withToken = missing.filter((s) => !isDelegatedSource(s))
+  const admin = isAdmin(req.user.email)
+  if (withToken.length && !(admin && b.grantSources === true)) {
+    const names = withToken.map((s) => `"${s.label}"`).join(', ')
+    return res.status(409).json({
+      code: 'sources',
+      sources: withToken.map((s) => s.label),
+      canGrant: admin,
+      error: admin
+        ? `Esta dashboard usa fontes que ainda não valem em "${toName}": ${names}. Movendo, quem entra nessa pasta passa a ler esses dados.`
+        : `Esta dashboard usa fontes que só um administrador libera em "${toName}": ${names}.`,
+    })
+  }
+
+  try {
+    for (const s of missing) setLakehouseFolders(s.id, [...s.folderIds, to.id], req.user.email)
+    const moved = moveDashboard(from.id, dashboard.id, to.id, req.user.email)
+    appendAuditLog({
+      email: req.user.email, name: req.user.name, action: 'workspace.dashboard.move',
+      target: `${to.id}/${moved.id}`, meta: { from: from.id, to: to.id, sources: missing.map((s) => s.id) },
+    })
+    res.json({
+      ok: true, folderId: to.id, folderName: toName,
+      dashboard: { id: moved.id, name: moved.name },
+      sourcesAdded: missing.map((s) => s.label),
+    })
   } catch (e) {
     res.status(400).json({ error: e.message })
   }

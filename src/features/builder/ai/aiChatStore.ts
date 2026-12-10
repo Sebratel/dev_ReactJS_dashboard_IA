@@ -14,8 +14,15 @@ import { create } from 'zustand'
 import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware'
 import { useAuthStore } from '@/store/authStore'
 import { AI_CHATS_KEY } from '@/store/sessionScopedStorage'
-import type { MeasureDef, WidgetConfig } from '../types'
-import { endAiConversation, startAiConversation, streamAiTurn, ApiError, DEFAULT_AI_OPTIONS, type AiEvent, type AiRequestOptions, type AiStatus, type AiTarget, type ResumeMessage } from './aiApi'
+import type { FilterConfig, MeasureDef, WidgetConfig } from '../types'
+import { endAiConversation, startAiConversation, streamAiTurn, ApiError, DEFAULT_AI_OPTIONS, type AiEvent, type AiRequestOptions, type AiStatus, type AiStep, type AiTabContext, type AiTarget, type ResumeMessage } from './aiApi'
+
+// Teto de etapas guardadas por resposta: um turno tem ~14 idas, mas a conversa
+// mora no sessionStorage, e um laço de recusas não deve enchê-lo.
+const MAX_STEPS = 60
+
+// Mesmo campo = mesmo filtro (é o que o editor manual também evitaria).
+export const filterKey = (f: Pick<FilterConfig, 'source' | 'field'>) => `${f.source}\u0001${f.field}`
 
 // "Ajustar com IA": o widget em que a pessoa clicou. Enquanto estiver
 // escolhido, cada pedido vai com ele (ver AiTarget) e o ajuste volta no mesmo
@@ -51,10 +58,16 @@ export interface ChatTurn {
   autoSave?: boolean
   // O que aconteceu com o salvamento — e o que o "Desfazer" precisa desfazer.
   auto?: AutoSaveResult
+  // As etapas do trabalho da IA nesta resposta ("Testando “X” nos dados" →
+  // "12 pontos"). Abertas enquanto ela trabalha; depois ficam recolhidas em
+  // "O que a IA fez".
+  steps?: AiStep[]
   // O que a resposta entregou (somado, se veio em mais de uma chamada).
+  // `filters`: filtros da guia, que entram junto dos widgets.
   // `applied` só aparece em conversas de antes do salvar sozinho: era o
   // "Adicionar à guia" que já tinha sido clicado.
-  proposal?: { widgets: WidgetConfig[]; summary: string; applied?: boolean }
+  // `tabTitle`: o nome que a IA deu à guia — só troca o provisório "Nova guia".
+  proposal?: { widgets: WidgetConfig[]; filters?: FilterConfig[]; tabTitle?: string; summary: string; applied?: boolean }
   // Mesma ideia, pra uma proposta de MEDIDA nova (propose_measures)...
   measureProposal?: { measures: MeasureDef[]; summary: string; applied?: boolean }
   // ...e pra ATUALIZAÇÃO de medidas já existentes (update_measures).
@@ -72,6 +85,9 @@ export interface AutoSaveResult {
   tabId?: string            // guia em que os widgets entraram
   createdTab?: boolean      // a guia nasceu com eles (o Desfazer a remove, se ficar vazia)
   widgetIds?: string[]
+  filterIds?: string[]      // filtros da guia que a resposta criou (os repetidos ficam de fora)
+  previousTabLabel?: string // nome provisório que a guia tinha antes de a IA renomeá-la
+  renamedTabTo?: string     // o nome que a IA deu (o Desfazer só volta se ele ainda for esse)
   measuresDone?: boolean    // medidas já gravadas (uma nova tentativa só refaz os widgets)
   measureIds?: string[]     // medidas novas criadas
   previousMeasures?: MeasureDef[] // como estavam as medidas que a IA ajustou
@@ -92,7 +108,6 @@ export interface DashboardChat {
   turns: ChatTurn[]
   // Daqui pra baixo, transitório — não vai para o sessionStorage.
   busy: boolean
-  tool: string | null
   error: string | null
   // Turno em andamento. Um "Nova conversa" ou um logout no meio da resposta
   // troca/apaga este valor, e o resto da resposta é descartado.
@@ -115,14 +130,14 @@ interface AiChatState {
   setSources: (key: string, sourceKeys: string[]) => void
   setOptions: (key: string, options: AiRequestOptions) => void
   setFocus: (key: string, focus: AiFocus | null) => void
-  send: (args: { key: string; folderId: string; text: string; dashboardMeasures: MeasureDef[]; tabId?: string; target?: AiTarget }) => Promise<void>
+  send: (args: { key: string; folderId: string; text: string; dashboardMeasures: MeasureDef[]; tabId?: string; tab?: AiTabContext; target?: AiTarget }) => Promise<void>
   setAuto: (key: string, turnIndex: number, auto: AutoSaveResult) => void
   reset: (key: string) => void
   clearAll: () => void
 }
 
 export const EMPTY_CHAT: DashboardChat = {
-  conversationId: null, sourceKeys: null, options: DEFAULT_AI_OPTIONS, focus: null, turns: [], busy: false, tool: null, error: null, runId: null,
+  conversationId: null, sourceKeys: null, options: DEFAULT_AI_OPTIONS, focus: null, turns: [], busy: false, error: null, runId: null,
 }
 
 export const chatKey = (folderId: string, dashboardId: string) => `${folderId}/${dashboardId}`
@@ -133,7 +148,9 @@ function proposalNotes(turn: ChatTurn): string[] {
   const savedNote = turn.auto?.state === 'saved' ? ' — salvo automaticamente' : turn.auto?.state === 'undone' ? ' — o usuário desfez' : ''
   if (turn.proposal) {
     const titles = turn.proposal.widgets.map((w) => w.title || w.type).join('; ')
-    notes.push(`[Propus ${turn.proposal.widgets.length} widget(s): ${titles}${turn.proposal.applied ? ' — o usuário adicionou à guia' : savedNote}]`)
+    if (turn.proposal.widgets.length) notes.push(`[Propus ${turn.proposal.widgets.length} widget(s): ${titles}${turn.proposal.applied ? ' — o usuário adicionou à guia' : savedNote}]`)
+    const filters = turn.proposal.filters ?? []
+    if (filters.length) notes.push(`[Propus ${filters.length} filtro(s) da guia: ${filters.map((f) => `${f.label} (${f.field})`).join('; ')}${savedNote}]`)
   }
   if (turn.measureProposal) {
     const names = turn.measureProposal.measures.map((m) => m.name).join('; ')
@@ -231,28 +248,50 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
       if (get().chats[key]?.runId !== runId) return
       if (ev.type === 'text') {
         patchRun(key, runId, (c) => ({ turns: replaceLast(c.turns, (t) => ({ ...t, text: t.text + ev.text })) }))
-      } else if (ev.type === 'tool') {
-        patchRun(key, runId, { tool: ev.name })
+      } else if (ev.type === 'step') {
+        // Mesmo id = a mesma etapa: a 2ª vez troca "em andamento" pelo resultado.
+        patchRun(key, runId, (c) => ({ turns: replaceLast(c.turns, (t) => {
+          const steps = t.steps ?? []
+          const i = steps.findIndex((s) => s.id === ev.id)
+          if (i >= 0) {
+            const prev = steps[i]
+            const next: AiStep = { ...prev, status: ev.status, label: ev.label ?? prev.label, detail: ev.detail ?? prev.detail, warn: ev.warn ?? prev.warn }
+            return { ...t, steps: steps.map((s, j) => (j === i ? next : s)) }
+          }
+          if (steps.length >= MAX_STEPS) return t
+          return { ...t, steps: [...steps, { id: ev.id, label: ev.label ?? '', status: ev.status, tool: ev.tool, detail: ev.detail, warn: ev.warn }] }
+        }) }))
       // Mais de uma entrega no MESMO turno se SOMA (antes a 2ª substituía a
       // 1ª — e, com as medidas salvas sozinhas, o widget que usava uma medida
       // do 1º lote ficaria apontando pra uma medida que nunca foi gravada).
       } else if (ev.type === 'widgets') {
-        patchRun(key, runId, (c) => ({ tool: null, turns: replaceLast(c.turns, (t) => ({
-          ...t, proposal: { widgets: [...(t.proposal?.widgets ?? []), ...ev.widgets], summary: [t.proposal?.summary, ev.summary].filter(Boolean).join(' ') },
-        })) }))
+        patchRun(key, runId, (c) => ({ turns: replaceLast(c.turns, (t) => {
+          const had = t.proposal?.filters ?? []
+          const seen = new Set(had.map(filterKey))
+          const filters = [...had, ...(ev.filters ?? []).filter((f) => !seen.has(filterKey(f)))]
+          return {
+            ...t,
+            proposal: {
+              widgets: [...(t.proposal?.widgets ?? []), ...ev.widgets],
+              ...(filters.length ? { filters } : {}),
+              ...(ev.tabTitle || t.proposal?.tabTitle ? { tabTitle: ev.tabTitle || t.proposal?.tabTitle } : {}),
+              summary: [t.proposal?.summary, ev.summary].filter(Boolean).join(' '),
+            },
+          }
+        }) }))
       } else if (ev.type === 'measures') {
-        patchRun(key, runId, (c) => ({ tool: null, turns: replaceLast(c.turns, (t) => ({
+        patchRun(key, runId, (c) => ({ turns: replaceLast(c.turns, (t) => ({
           ...t, measureProposal: { measures: [...(t.measureProposal?.measures ?? []), ...ev.measures], summary: [t.measureProposal?.summary, ev.summary].filter(Boolean).join(' ') },
         })) }))
       } else if (ev.type === 'measureUpdates') {
-        patchRun(key, runId, (c) => ({ tool: null, turns: replaceLast(c.turns, (t) => {
+        patchRun(key, runId, (c) => ({ turns: replaceLast(c.turns, (t) => {
           const ids = new Set(ev.measures.map((m) => m.id))
           const kept = (t.measureUpdateProposal?.measures ?? []).filter((m) => !ids.has(m.id))
           return { ...t, measureUpdateProposal: { measures: [...kept, ...ev.measures], summary: [t.measureUpdateProposal?.summary, ev.summary].filter(Boolean).join(' ') } }
         }) }))
       } else if (ev.type === 'widgetUpdate') {
         // Dois ajustes no mesmo widget, no mesmo turno: vale o último.
-        patchRun(key, runId, (c) => ({ tool: null, turns: replaceLast(c.turns, (t) => ({
+        patchRun(key, runId, (c) => ({ turns: replaceLast(c.turns, (t) => ({
           ...t, widgetUpdates: [...(t.widgetUpdates ?? []).filter((u) => u.widgetId !== ev.widgetId), { widgetId: ev.widgetId, widget: ev.widget, summary: ev.summary }],
         })) }))
       } else if (ev.type === 'done') {
@@ -276,11 +315,11 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
 
     setFocus: (key, focus) => patchChat(key, { focus }),
 
-    send: async ({ key, folderId, text, dashboardMeasures, tabId, target }) => {
+    send: async ({ key, folderId, text, dashboardMeasures, tabId, tab, target }) => {
       const chat = chatOf(key)
       if (!text.trim() || chat.busy) return
       const runId = String(++runSeq)
-      patchChat(key, { busy: true, error: null, tool: null, runId })
+      patchChat(key, { busy: true, error: null, runId })
       try {
         let conversationId = chat.conversationId
         if (!conversationId) {
@@ -293,7 +332,7 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
         }))
         if (!added) return
         try {
-          await consumeTurn(key, runId, streamAiTurn(conversationId, text, dashboardMeasures, chatOf(key).sourceKeys ?? undefined, chatOf(key).options, target))
+          await consumeTurn(key, runId, streamAiTurn(conversationId, text, dashboardMeasures, chatOf(key).sourceKeys ?? undefined, chatOf(key).options, target, tab))
         } catch (e) {
           if (!(e instanceof ApiError) || e.status !== 410) throw e
           // O servidor esqueceu a conversa: abre outra com o que já foi dito
@@ -301,7 +340,7 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
           const current = chatOf(key)
           const started = await startAiConversation(folderId, current.sourceKeys ?? [], historyForResume(current.turns.slice(0, -2)))
           if (!patchRun(key, runId, { conversationId: started.conversationId })) return
-          await consumeTurn(key, runId, streamAiTurn(started.conversationId, text, dashboardMeasures, chatOf(key).sourceKeys ?? undefined, chatOf(key).options, target))
+          await consumeTurn(key, runId, streamAiTurn(started.conversationId, text, dashboardMeasures, chatOf(key).sourceKeys ?? undefined, chatOf(key).options, target, tab))
         }
       } catch (e) {
         patchRun(key, runId, (c) => ({
@@ -312,7 +351,7 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
         }))
       } finally {
         patchRun(key, runId, (c) => ({
-          busy: false, tool: null, runId: null,
+          busy: false, runId: null,
           turns: c.turns.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
         }))
       }

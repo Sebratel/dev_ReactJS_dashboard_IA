@@ -19,28 +19,20 @@
 // durante a sessão. Fechar o painel não apaga nada — e uma resposta em
 // andamento continua chegando com ele fechado.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Sparkles, X, Send, Loader2, AlertTriangle, Wrench, RotateCcw, Wand2 } from 'lucide-react'
+import { Sparkles, X, Send, Loader2, AlertTriangle, RotateCcw, Wand2 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { ModalPortal } from '@/components/ui/ModalPortal'
+import { MiniMarkdown } from '@/components/ui/MiniMarkdown'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { getAllSources } from '../fieldCatalog'
 import type { MeasureDef } from '../types'
-import { fetchAiStatus, ApiError, type AiTarget } from './aiApi'
+import { fetchAiStatus, ApiError, type AiTabContext, type AiTarget } from './aiApi'
 import { useAiChatStore, chatKey, EMPTY_CHAT, type AiFocus } from './aiChatStore'
 import { AiSourcePicker } from './AiSourcePicker'
-import { AiTurnResult } from './AiTurnResult'
+import { AiTurnResult, hasDelivery } from './AiTurnResult'
+import { AiSteps } from './AiSteps'
 import { AiRequestOptionsPicker, optionsSummary } from './AiRequestOptions'
 import { DatahubCatalogDialog } from '../datahub/DatahubCatalogDialog'
-
-const TOOL_LABEL: Record<string, string> = {
-  field_values: 'conferindo os valores reais do campo',
-  preview_widget: 'testando o widget contra os dados',
-  propose_widgets: 'montando a proposta',
-  preview_measure: 'conferindo o cálculo contra os dados',
-  propose_measures: 'montando a medida',
-  update_measures: 'atualizando a medida',
-  update_widget: 'ajustando o widget',
-}
 
 // Mesmas frases do convite da guia vazia (ai/AiEmptyState.tsx): a pessoa que
 // clicou no botão "IA" vindo de lá deve reconhecer as opções.
@@ -71,8 +63,9 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
   // numa fórmula nova (ver measuresText, server/aiAssistant.mjs).
   dashboardMeasures: MeasureDef[]
   // Chamado a cada pedido enviado: em que guia os widgets da resposta vão
-  // cair. Na guia de boas-vindas, cria uma guia nova (ver DashboardBuilder).
-  resolveTargetTab: () => string | null
+  // cair, e o nome e os filtros dela (vão junto do pedido). Na guia de
+  // boas-vindas, cria uma guia nova (ver DashboardBuilder).
+  resolveTargetTab: () => { tabId: string; tab: AiTabContext } | null
   // O widget escolhido como está AGORA (e os outros da guia) — null se ele
   // não existe mais.
   resolveFocusTarget: (focus: AiFocus) => AiTarget | null
@@ -91,7 +84,10 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
   const chat = useAiChatStore((s) => s.chats[key]) ?? EMPTY_CHAT
   const status = useAiChatStore((s) => s.status)
   const { setStatus, setSources, setOptions, setFocus, send: sendTurn, reset } = useAiChatStore.getState()
-  const { conversationId, turns, busy, tool, error, focus } = chat
+  const { conversationId, turns, busy, error, focus } = chat
+  // Ocupado, mas a resposta ainda não começou a chegar (abrindo a conversa).
+  const last = turns[turns.length - 1]
+  const opening = busy && !(last?.role === 'assistant' && last.streaming)
   const [statusError, setStatusError] = useState<string | null>(null)
   const [focusError, setFocusError] = useState<string | null>(null)
   const [input, setInput] = useState('')
@@ -126,7 +122,7 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
   // reabrir o painel, já no ponto em que a conversa parou.
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight })
-  }, [turns, tool])
+  }, [turns, busy])
 
   const send = (text: string) => {
     if (!text.trim() || busy) return
@@ -139,9 +135,11 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
     }
     setFocusError(null)
     setInput('')
+    const dest = focus ? null : resolveTargetTab()
     void sendTurn({
       key, folderId, text, dashboardMeasures,
-      tabId: focus ? focus.tabId : resolveTargetTab() ?? undefined,
+      tabId: focus ? focus.tabId : dest?.tabId,
+      tab: dest?.tab,
       target: target ?? undefined,
     })
   }
@@ -350,7 +348,15 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
               </div>
             ) : (
               <>
-                {turn.text && <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-gray-200">{turn.text}</p>}
+                {(turn.streaming || !!turn.steps?.length) && (
+                  <AiSteps
+                    steps={turn.steps ?? []}
+                    streaming={!!turn.streaming}
+                    hasText={!!turn.text.trim()}
+                    openWhenDone={!hasDelivery(turn) && !turn.text.trim()}
+                  />
+                )}
+                {turn.text && <MiniMarkdown text={turn.text} className="text-[11px] leading-relaxed text-gray-200" />}
                 {turn.interrupted && (
                   <p className="text-[10px] italic text-gray-500">Resposta interrompida — a conexão caiu ou a página foi recarregada enquanto ela chegava.</p>
                 )}
@@ -360,13 +366,8 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
           </div>
         ))}
 
-        {tool && (
-          <p className="flex items-center gap-1.5 text-[10px] text-gray-500">
-            <Wrench size={10} className="animate-pulse" /> {TOOL_LABEL[tool] ?? tool}…
-          </p>
-        )}
-        {busy && !tool && (
-          <p className="flex items-center gap-1.5 text-[10px] text-gray-500"><Loader2 size={10} className="animate-spin" /> pensando…</p>
+        {opening && (
+          <p className="flex items-center gap-1.5 text-[10px] text-gray-500"><Loader2 size={10} className="animate-spin" /> Abrindo a conversa…</p>
         )}
         {error && (
           <p className="flex items-start gap-1.5 rounded-lg border border-risk-critical/30 bg-risk-critical/10 px-2.5 py-2 text-[11px] text-risk-critical">

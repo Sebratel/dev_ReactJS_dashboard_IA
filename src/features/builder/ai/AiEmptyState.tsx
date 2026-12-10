@@ -24,10 +24,14 @@ const SUGGESTIONS = [
   { icon: BarChart3, text: 'Compare o volume por mês e destaque as variações relevantes.' },
 ]
 
-export function AiEmptyState({ onAsk, onManual, variant = 'card' }: {
+// `focus`: o campo pega o foco ao aparecer (no card). Desligado enquanto o
+// nome de uma guia nova está sendo digitado na faixa de guias — senão o foco
+// pulava pra cá e o nome era confirmado antes de a pessoa digitar.
+export function AiEmptyState({ onAsk, onManual, variant = 'card', focus = true }: {
   onAsk: (prompt: string) => void
   onManual: () => void
   variant?: 'card' | 'inline'
+  focus?: boolean
 }) {
   const [text, setText] = useState('')
   // Checa o status por conta própria pra não engordar o DashboardBuilder com
@@ -78,7 +82,7 @@ export function AiEmptyState({ onAsk, onManual, variant = 'card' }: {
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
-            autoFocus={variant === 'card'}
+            autoFocus={variant === 'card' && focus}
             placeholder="ex.: analise o churn e mostre onde estão as maiores perdas"
             className="min-w-0 flex-1 bg-transparent text-sm text-gray-100 outline-none placeholder:text-gray-500"
           />

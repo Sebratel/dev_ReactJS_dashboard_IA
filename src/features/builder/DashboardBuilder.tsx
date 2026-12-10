@@ -31,7 +31,7 @@ import { WelcomePanel } from './WelcomePanel'
 import { isStockWelcomeWidget } from './defaultConfig'
 import { useAuthStore } from '@/store/authStore'
 import { chatKey, useAiChatStore, type AiFocus } from './ai/aiChatStore'
-import type { AiTarget } from './ai/aiApi'
+import type { AiTabContext, AiTarget } from './ai/aiApi'
 import { TabLockBanner, TabLockChip, TabLockIcon } from './TabLockNotice'
 import { getAllSources, registerDynamicSources } from './fieldCatalog'
 import { WidgetRenderer } from './WidgetRenderer'
@@ -49,7 +49,7 @@ import { ThemePickerModal } from './ThemePickerModal'
 import { detectAppliedTheme, newWidgetThemeDefaults, themeTextFormats, THEME_PRESETS, type ThemePreset } from './themePresets'
 import type { ActiveFilters, FilterConfig, MeasureConfig, WidgetConfig } from './types'
 import {
-  GRID_COLS, blankTab, diffMeasures, findFreeSpot, tabContent, toDashboardState, type DashboardState,
+  GRID_COLS, blankTab, diffMeasures, findFreeSpot, tabContent, toDashboardState, uniqueTabLabel, type DashboardState,
 } from './dashboardState'
 
 // Dobrado (26/08/2026): era 56px/12 colunas. O piso de redimensionar de
@@ -137,6 +137,10 @@ export function DashboardBuilder({ folderId, dashboardId }: { folderId: string; 
   const [relationsModalOpen, setRelationsModalOpen] = useState(false)
   const [measuresModalOpen, setMeasuresModalOpen] = useState(false)
   const [tabManagerOpen, setTabManagerOpen] = useState(false)
+  // Guia com o nome virando campo de texto, ali mesmo na faixa de guias (o
+  // "+" abre assim; duplo clique numa guia, no modo edição, também).
+  const [renamingTabId, setRenamingTabId] = useState<string | null>(null)
+  const renameCancelled = useRef(false)
   const [canvasModalOpen, setCanvasModalOpen] = useState(false)
   const [themeModalOpen, setThemeModalOpen] = useState(false)
   // Diálogo de confirmação no estilo do app (substitui o confirm() nativo do
@@ -458,13 +462,54 @@ export function DashboardBuilder({ folderId, dashboardId }: { folderId: string; 
   //   - feito numa guia qualquer: os widgets vão para aquela guia, mesmo que a
   //     pessoa troque de guia antes de aprovar.
   // Só quem gerencia a dashboard cria guia; sem isso, fica na guia atual.
-  const resolveAiTargetTab = (): string | null => {
+  // Vai junto do pedido: o nome e os filtros da guia de destino (ver
+  // AiTabContext em ai/aiApi.ts).
+  const aiTabContext = (t: DashboardTab): AiTabContext => ({
+    label: t.label,
+    widgets: t.widgets.length,
+    filters: t.filters.map((f) => ({ source: f.source, field: f.field, label: f.label })),
+  })
+  const resolveAiTargetTab = (): { tabId: string; tab: AiTabContext } | null => {
     if (!dashboard || !tab) return null
-    if (!tab.isWelcome || !canManageDashboard) return tab.id
+    if (!tab.isWelcome || !canManageDashboard) return { tabId: tab.id, tab: aiTabContext(tab) }
     const created = blankTab(dashboard.tabs)
     setDashboard((d) => (d ? { ...d, tabs: [...d.tabs, created] } : d))
     setActiveTabId(created.id)
-    return created.id
+    return { tabId: created.id, tab: aiTabContext(created) }
+  }
+
+  // "+" da faixa de guias: guia nova em branco, já aberta, no modo edição e
+  // com o nome em edição — um clique em vez de Editar › Abas › digitar o nome
+  // › Criar › fechar › procurar a guia. Vazia, ela mostra o convite da IA. Vale
+  // depois de "Salvar", como o resto do modo edição — ou na hora, se a IA
+  // montar algo nela (o que a IA entrega já entra salvo, com a guia junto).
+  const addTabQuick = () => {
+    if (!dashboard || !canManageDashboard) return
+    const created = blankTab(dashboard.tabs)
+    setDashboard((d) => (d ? { ...d, tabs: [...d.tabs, created] } : d))
+    setActiveTabId(created.id)
+    if (!editMode) { refreshSources(); setEditMode(true) }
+    renameCancelled.current = false
+    setRenamingTabId(created.id)
+  }
+
+  // Duplo clique no nome da guia (modo edição, quem gerencia a dashboard):
+  // renomeia ali mesmo. Guia que outra pessoa está editando não.
+  const canRenameTab = (t: DashboardTab) => editMode && canManageDashboard && !tabLocks.otherLock(t.id)
+  const startRename = (t: DashboardTab) => {
+    if (!canRenameTab(t)) return
+    renameCancelled.current = false
+    setRenamingTabId(t.id)
+  }
+  const finishRename = (id: string, value: string) => {
+    setRenamingTabId(null)
+    if (renameCancelled.current) return
+    setDashboard((d) => {
+      if (!d) return d
+      const label = uniqueTabLabel(value, d.tabs, id)
+      if (!label) return d
+      return { ...d, tabs: d.tabs.map((t) => (t.id === id && t.label !== label ? { ...t, label } : t)) }
+    })
   }
 
   const tabLabel = (tabId: string | undefined) => dashboard?.tabs.find((t) => t.id === tabId)?.label ?? null
@@ -714,10 +759,31 @@ export function DashboardBuilder({ folderId, dashboardId }: { folderId: string; 
           {dashboard.tabs.map((t) => {
             // Cadeado pra todo mundo que vê a guia — inclusive quem só olha.
             const tabLock = tabLocks.otherLock(t.id)
+            if (renamingTabId === t.id) {
+              return (
+                <div key={t.id} className="flex items-center px-1.5 py-1.5 border-b-2 border-brand-blue">
+                  <input
+                    autoFocus
+                    defaultValue={t.label}
+                    maxLength={60}
+                    aria-label="Nome da guia"
+                    onFocus={(e) => e.currentTarget.select()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.currentTarget.blur()
+                      if (e.key === 'Escape') { renameCancelled.current = true; e.currentTarget.blur() }
+                    }}
+                    onBlur={(e) => finishRename(t.id, e.currentTarget.value)}
+                    className="w-40 rounded-md border border-brand-blue/50 bg-app-surface px-2 py-1 text-xs font-semibold text-gray-100 outline-none"
+                  />
+                </div>
+              )
+            }
             return (
               <button
                 key={t.id}
                 onClick={() => setActiveTabId(t.id)}
+                onDoubleClick={() => startRename(t)}
+                title={canRenameTab(t) ? 'Clique duas vezes para renomear' : undefined}
                 className={cn(
                   'flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold whitespace-nowrap border-b-2 transition-colors',
                   activeTabId === t.id ? 'border-brand-blue text-brand-blue' : 'border-transparent text-gray-500 hover:text-gray-300',
@@ -728,6 +794,18 @@ export function DashboardBuilder({ folderId, dashboardId }: { folderId: string; 
               </button>
             )
           })}
+          {/* Guia nova em um clique (ver addTabQuick) — só quem gerencia a
+              dashboard cria guia. */}
+          {canManageDashboard && (
+            <button
+              onClick={addTabQuick}
+              title="Nova guia"
+              aria-label="Nova guia"
+              className="ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-500 transition-colors hover:bg-brand-blue/10 hover:text-brand-blue"
+            >
+              <Plus size={14} />
+            </button>
+          )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0 pb-1">
           {!editMode && mayEditCurrentTab && (lockedBy ? <TabLockChip lock={lockedBy} /> : (
@@ -862,6 +940,7 @@ export function DashboardBuilder({ folderId, dashboardId }: { folderId: string; 
                 <AiEmptyState
                   onAsk={askAi}
                   onManual={() => { ensureNotOnWelcomeTab(); refreshSources().then(() => { setEditMode(true); setWidgetModal({ open: true, widget: null }) }) }}
+                  focus={!renamingTabId}
                 />
               ) : (
                 // Com o painel da IA aberto quem PODE editar também cai aqui —

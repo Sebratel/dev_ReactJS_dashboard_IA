@@ -39,6 +39,7 @@ import { listSourceDefs, runWidgetQuery, runFieldValues, resolveMeasure, withShe
 import {
   WIDGET_SCHEMA, PROPOSE_TOOL_SCHEMA, UPDATE_WIDGET_TOOL_SCHEMA,
   validateWidget, normalizeWidget, applyWidgetPatch, validateTabFilters, normalizeTabFilters,
+  autoTabFilters, linkPercentMeasures, cleanTabTitle, AUTO_FILTER_MIN_WIDGETS, PROVISIONAL_TAB_RE,
 } from './aiWidgetSchema.mjs'
 import { normalizeRequestOptions, allowedWidgetTypes, requestOptionsText, deliverLabel } from './aiRequestOptions.mjs'
 import {
@@ -228,6 +229,7 @@ Filtros da guia: uma dashboard boa já nasce com a barra de filtros montada — 
 - O filtro da guia vale para os widgets da MESMA fonte (e de fontes relacionadas): escolha campos da fonte que a maioria dos widgets usa.
 - É assim que se oferece recorte a quem olha; não simule um seletor com widgetFilters fixos.
 - Se nesta conversa você já entregou filtros para a guia, não repita — proponha só um filtro novo que o pedido novo realmente pedir (filtro no mesmo campo de um que a guia já tem é ignorado ao salvar).
+- A mensagem "Guia de destino deste pedido" diz quais filtros a guia já tem — não repita nenhum deles.
 - Em ajuste de UM widget, ou num pedido de 1 ou 2 widgets a mais, não proponha filtros, a não ser que a pessoa peça. Se o pedido for SÓ de filtros ("põe um filtro de base"), chame propose_widgets com widgets: [] e os filtros.
 
 Medidas nomeadas são a MESMA caixa de ferramentas dos widgets comuns, não um recurso à parte só pra quando alguém pede "um cálculo" explicitamente — considere-as em QUALQUER pedido, inclusive numa dashboard nova e num pedido vago (ver bullet acima), sempre que o resultado certo precisar de período relativo a agora, filtro fixo por categoria, ou combinar dois números numa conta (comparativo entre períodos, taxa, percentual — inclusive cruzando fontes diferentes). Filtro e dimensão de widget não têm nenhum desses conceitos — forçar por lá dá um número errado, ou algo impossível de expressar. Use propose_measures nesses casos:
@@ -240,6 +242,7 @@ Medidas nomeadas são a MESMA caixa de ferramentas dos widgets comuns, não um r
 - SEMPRE que o resultado de uma medida for uma taxa/percentual (o nome começa com "Taxa de", "%", "Percentual de", ou a fórmula termina multiplicando por 100 — ex. "atrasados / total * 100"), marque format:"percent" nessa medida. Sem isso o valor aparece certo mas SEM o sinal "%" no Card (ex. "81,9" em vez de "81,9%") — o número calculado já está certo, é só a exibição que fica sem contexto. Não marque format:"percent" numa medida que já é uma contagem/soma pura (isso deixaria "5.326" virar "5.326%", errado).
 - O pedido descreve uma mudança numa medida que JÁ aparece no catálogo (ex. "marca a Taxa de encerramento como percentual", "muda o filtro dessa medida", "renomeia a Taxa de X")? Use update_measures (id da medida + só os campos que mudam), nunca propose_measures — chamar propose_measures com o MESMO nome de uma medida existente sempre cria uma medida NOVA parecida (salva como "Nome (2)"), não edita a original, e normalmente não é isso que a pessoa quer. Reserve propose_measures pra quando o pedido é claramente sobre algo que ainda não existe, mesmo que o nome escolhido acabe parecido com uma medida já existente — nesse caso o "(2)" automático é o comportamento certo, não um erro a evitar.
 - Se o pedido também pedir pra VER o resultado (ex. "um card comparando"), depois de propose_measures retornar, chame propose_widgets usando o id que voltou na resposta (ex. measure: {agg: "countDistinct", measureRef: "<id devolvido>"}) — nunca invente um id. Quando as duas coisas forem pedidas juntas, chame propose_measures ANTES de propose_widgets, na mesma resposta.
+- Criou uma medida e vai mostrá-la num KPI? O KPI usa o measureRef dela — nunca a mesma conta reescrita (agg + field). É da medida que vem o "%" do card: reescrita, a taxa aparece sem o sinal.
 - Uma medida nomeada só cabe INTEIRA (fórmula, fonte cruzada, qualquer tipo) num KPI (measure único, sem dimensions). Num gráfico/matriz com dimensions, só uma medida "simple" da MESMA fonte do widget pode ser referenciada — nunca uma "formula" nem uma medida de outra fonte nesse papel.
 
 Comunicação: seja direto e breve. Uma ou duas frases dizendo o que montou e por quê — a pessoa vai ver os widgets na tela, não precisa de descrição campo por campo. Sem preâmbulo, sem recapitular o pedido.
@@ -409,6 +412,34 @@ function targetText(target) {
   ].join('\n')
 }
 
+// ─── A guia em que os widgets vão entrar ─────────────────────────────
+// Vem do navegador a cada envio (ver resolveAiTargetTab no DashboardBuilder):
+// o nome — provisório ou não — e os filtros que a barra dela já tem. É o que
+// deixa a IA dar nome à guia nova e não repetir filtro, e o que decide se o
+// servidor completa os filtros quando a IA esquece (ver propose_widgets).
+const TAB_FILTERS_MAX = 30
+
+export function sanitizeTab(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.label !== 'string') return null
+  const filters = (Array.isArray(raw.filters) ? raw.filters : [])
+    .filter((f) => f && typeof f.source === 'string' && typeof f.field === 'string')
+    .slice(0, TAB_FILTERS_MAX)
+    .map((f) => ({ source: f.source.slice(0, 200), field: f.field.slice(0, 200), label: clip(f.label ?? f.field, 60) }))
+  const label = clip(raw.label, 80)
+  return { label, provisional: PROVISIONAL_TAB_RE.test(label), widgets: Math.max(0, Math.floor(Number(raw.widgets) || 0)), filters }
+}
+
+function tabText(tab) {
+  const lines = [`Guia de destino deste pedido: "${tab.label}", hoje com ${plural(tab.widgets, 'widget', 'widgets')}.`]
+  lines.push(tab.filters.length
+    ? `Filtros que a barra dela já tem: ${tab.filters.map((f) => `"${f.label}" (${f.field})`).join(', ')}. Não proponha filtro nesses campos.`
+    : 'A barra de filtros dela está vazia.')
+  if (tab.provisional) {
+    lines.push(`"${tab.label}" é o nome provisório de uma guia nova: ao entregar widgets, preencha tabTitle em propose_widgets com um nome curto (1 a 3 palavras) para o assunto do painel — ex. "Manutenções", "Colaboradores".`)
+  }
+  return lines.join('\n')
+}
+
 // ─── Etapas que o painel mostra enquanto a IA trabalha ─────────────────
 // Igual ao assistente do Data Hub: cada ferramenta vira uma linha com o que
 // está sendo feito e SOBRE O QUÊ ("Testando “Admissões por mês” nos dados"),
@@ -547,16 +578,35 @@ async function runTool(name, input, ctx) {
     if (problems.length) {
       return { isError: true, text: `Corrija e chame propose_widgets de novo:\n${problems.join('\n')}` }
     }
-    const widgets = list.map((w, i) => normalizeWidget(w, i))
-    const filters = normalizeTabFilters(filterList, ctx.sources)
+    const widgets = linkPercentMeasures(list.map((w, i) => normalizeWidget(w, i)), ctx.dashboardMeasures)
+    // Filtros por padrão sem depender do modelo: num conjunto de widgets
+    // (painel novo), se ele não mandou nenhum e a guia ainda não tem, o
+    // servidor escolhe pelo que os widgets usam. Uma vez por conversa — quem
+    // tirou os filtros não os vê voltar no pedido seguinte.
+    let chosen = filterList
+    let auto = false
+    if (!chosen.length && list.length >= AUTO_FILTER_MIN_WIDGETS && !ctx.target && !ctx.filtersDelivered && !ctx.tab?.filters.length) {
+      const have = new Set((ctx.tab?.filters ?? []).map((f) => `${f.source}\u0001${f.field}`))
+      chosen = autoTabFilters(list, ctx.sources).filter((f) => !have.has(`${f.source}\u0001${f.field}`))
+      auto = chosen.length > 0
+    }
+    const filters = normalizeTabFilters(chosen, ctx.sources)
+    if (filters.length) ctx.filtersDelivered = true
+    const tabTitle = cleanTabTitle(input.tabTitle)
     // Efeito colateral deliberado: a proposta vai pro navegador por SSE, não
     // pelo texto da resposta — o front recebe JSON pronto pra renderizar.
-    ctx.emit({ type: 'widgets', widgets, filters, summary: String(input.summary ?? '') })
+    ctx.emit({ type: 'widgets', widgets, filters, ...(tabTitle ? { tabTitle } : {}), summary: String(input.summary ?? '') })
     ctx.proposed += 1
     const delivered = [widgets.length ? plural(widgets.length, 'widget', 'widgets') : null, filters.length ? plural(filters.length, 'filtro da guia', 'filtros da guia') : null].filter(Boolean).join(' e ')
+    const autoNote = auto
+      ? ` Os filtros da guia (${filters.map((f) => `"${f.label}"`).join(', ')}) foram escolhidos automaticamente porque a proposta veio sem filtros — não proponha esses de novo.`
+      : ''
     return {
-      text: `${delivered} entregue(s): entram na guia e são salvos automaticamente. Não repita o conteúdo deles na sua resposta — a pessoa já os está vendo.`,
-      detail: filters.length ? `filtros: ${filters.map((f) => f.label).join(', ')}` : null,
+      text: `${delivered} entregue(s): entram na guia e são salvos automaticamente.${autoNote} Não repita o conteúdo deles na sua resposta — a pessoa já os está vendo.`,
+      detail: [
+        tabTitle ? `guia “${tabTitle}”` : null,
+        filters.length ? `filtros: ${filters.map((f) => f.label).join(', ')}${auto ? ' (escolhidos automaticamente)' : ''}` : null,
+      ].filter(Boolean).join(' · ') || null,
     }
   }
 
@@ -684,7 +734,7 @@ export async function startConversation({ email, folderId, sourceKeys, accessTok
 // `options`: as preferências deste pedido (personalização e o que entregar —
 // ver aiRequestOptions.mjs). `target`: o widget em que a pessoa clicou
 // "Ajustar com IA", e os outros da guia (ver sanitizeTarget/targetText).
-export async function runTurn({ conversationId, email, userText, accessToken, emit, dashboardMeasures = [], sourceKeys, options, target }) {
+export async function runTurn({ conversationId, email, userText, accessToken, emit, dashboardMeasures = [], sourceKeys, options, target, tab }) {
   const conv = conversations.get(conversationId)
   if (!conv) throw new Error('Esta conversa expirou. Comece uma nova.')
   if (conv.email !== email) throw new Error('Esta conversa pertence a outro usuário.')
@@ -725,6 +775,11 @@ export async function runTurn({ conversationId, email, userText, accessToken, em
   // uma fórmula do turno referenciar, por nome, uma medida proposta poucas
   // idas antes, no mesmo turno, sem precisar já estar salva de verdade.
   const ctx = { sources, accessToken, emit, proposed: 0, dashboardMeasures: [...dashboardMeasures], options: normalizeRequestOptions(options), target: sanitizeTarget(target) }
+  // A guia de destino (nome e filtros) só importa num pedido de widgets novos;
+  // no "Ajustar com IA" o assunto é o widget escolhido. `filtersDelivered`:
+  // esta conversa já entregou filtros da guia (ver propose_widgets).
+  ctx.tab = ctx.target ? null : sanitizeTab(tab)
+  ctx.filtersDelivered = !!conv.filtersDelivered
   const tools = buildTools()
   const system = [
     { type: 'text', text: INSTRUCTIONS },
@@ -741,6 +796,8 @@ export async function runTurn({ conversationId, email, userText, accessToken, em
     { type: 'text', text: requestOptionsText(ctx.options) },
     // O widget escolhido para ajustar — também muda a cada turno.
     ...(ctx.target ? [{ type: 'text', text: targetText(ctx.target) }] : []),
+    // A guia de destino — também muda a cada turno.
+    ...(ctx.tab ? [{ type: 'text', text: tabText(ctx.tab) }] : []),
   ]
 
   // Primeiras etapas do painel: o que a IA tem em mãos antes de pensar.
@@ -824,6 +881,7 @@ export async function runTurn({ conversationId, email, userText, accessToken, em
       } catch (e) {
         out = { isError: true, text: e.message }
       }
+      if (ctx.filtersDelivered) conv.filtersDelivered = true
       emit({
         type: 'step', id: stepId, status: out.isError ? 'error' : 'done',
         detail: out.isError ? errorDetail(out.text) : (out.detail ?? null),

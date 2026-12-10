@@ -4,6 +4,18 @@
 
 ---
 
+## 10/12/2026 — Guia nova com um clique, filtros garantidos e o "%" do KPI (1.4.0)
+
+Pedido (com print de uma guia "Manutenções" montada pela IA): 1) as etapas e 2) os filtros não apareceram; 3) facilitar a criação de guias; 4) o que a IA entregou. Causa de 1 e 2: a produção ainda roda a 1.2.0 — a 1.3.0 entrou só na `staging` (PR #15). No print também: a resposta da IA com os asteriscos do markdown à mostra ("**Painel Preditivo:**") e os KPIs de taxa sem o "%" ("80,4" com a medida marcada como percentual).
+
+- **Guia nova em um clique** (`addTabQuick`/`finishRename` em `DashboardBuilder.tsx`): "+" no fim da faixa de guias, para quem gerencia a dashboard, dentro ou fora do modo edição — cria "Nova guia", abre, entra no modo edição e já deixa o nome em edição (Enter confirma, Esc mantém). Duplo clique numa guia, no modo edição, renomeia ali mesmo; nome repetido ganha " 2" (`uniqueTabLabel`). Antes: Editar › Abas › digitar › Criar › fechar › procurar a guia. A guia vazia abre no convite da IA, que não rouba mais o foco do nome (`AiEmptyState` › `focus`).
+- **A IA dá nome à guia nova**: o pedido leva a guia de destino — nome e filtros (`AiTabContext`; `sanitizeTab`/`tabText` em `server/aiAssistant.mjs`). Com o nome provisório ("Nova guia", "Nova guia 2"), a IA devolve `tabTitle` em `propose_widgets` e o salvamento automático troca o nome (só quem gerencia a dashboard; "Desfazer" volta o provisório). A IA também vê os filtros que a guia já tem e não os repete.
+- **Filtros garantidos** (`autoTabFilters` em `server/aiWidgetSchema.mjs`): se um conjunto de 3+ widgets chega sem filtros, numa guia sem filtro, o servidor escolhe — as categorias que os widgets usam (a mais usada primeiro; completa com as do catálogo com cara de recorte, como status e município; nunca identificador nem número) e um período quando todos os eixos de tempo usam a mesma data ("dt_abertura" → "Período de abertura"). Uma vez por conversa: quem tirou os filtros não os vê voltar. A etapa diz "(escolhidos automaticamente)".
+- **"%" do KPI** (`linkPercentMeasures`): KPI com a mesma conta de uma medida marcada como percentual (mesma fonte, agregação e campo, sem filtro fixo nem janela de data) passa a usar a medida (`measureRef`) — o número não muda e o "%" aparece. As instruções também pedem o `measureRef` nesse caso.
+- **Markdown na tela** (`MiniMarkdown.tsx`, novo): a resposta da IA e o widget de texto mostram negrito, itálico, código e listas — só elementos do React, nunca HTML do texto; sem link, tabela nem imagem.
+
+Verificado: `npm run test:ai` 136/136 (novo: filtros escolhidos pelo servidor — ordem, período só com data comum, identificador fora, fonte da maioria, complemento pelo catálogo; KPI ligado à medida só com conta idêntica; nome da guia limpo; guia de destino sem lixo). Os demais seguem passando (`test:click` 43, `test:auth` 21, `test:hub` 89, `test:access` 32, `test:direct` 125, `test:datahub` 33, `test:pessoal` 35, `test:locks` 63, `test:security` 72), `tsc` e `security:scan` limpos, build ok. Ponta a ponta (API real com dados inventados, provedor falso com roteiro, navegador): "+" cria e pede o nome, Enter/duplo clique/Esc, IA renomeia "Nova guia" para "Protocolos", 3 filtros automáticos na barra, KPI "504,8%", resposta e widget de texto sem asteriscos, guia do "+" gravada no Salvar, "Desfazer" remove a guia da resposta — 31/31, sem erro de JavaScript. Não testado com o modelo de produção.
+
 ## 09/12/2026 — "Montar com IA": etapas à vista e filtros da guia por padrão (1.3.0)
 
 Pedido (com print de uma guia montada pela IA sobre a base de colaboradores): 1) enquanto a IA pensa, mostrar em que ponto ela está, como faz o assistente do Data Hub; 2) além dos gráficos, já deixar alguns filtros prontos.

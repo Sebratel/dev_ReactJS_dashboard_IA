@@ -1012,7 +1012,7 @@ app.post('/api/ai/conversations', requireAuth(), async (req, res) => {
 // Um turno da conversa, em streaming (SSE). Resposta longa e incremental: o
 // texto aparece digitando e os widgets chegam como um evento próprio.
 app.post('/api/ai/conversations/:id/messages', requireAuth(), async (req, res) => {
-  const { text, dashboardMeasures, sourceKeys, options, target } = req.body || {}
+  const { text, dashboardMeasures, sourceKeys, options, target, tab } = req.body || {}
   if (!text || !String(text).trim()) return res.status(400).json({ error: 'Escreva uma mensagem.' })
   // Antes do stream, com status próprio: dentro dele viraria só um evento de
   // erro. 410 é o que faz o navegador retomar a conversa com o que já foi dito.
@@ -1054,6 +1054,8 @@ app.post('/api/ai/conversations/:id/messages', requireAuth(), async (req, res) =
       options,
       // O widget do "Ajustar com IA" (ver sanitizeTarget em aiAssistant.mjs).
       target,
+      // A guia em que os widgets vão entrar: nome e filtros (ver sanitizeTab).
+      tab,
     })
   } catch (e) {
     logger.error(`[ai] turno falhou: ${e.message}`)

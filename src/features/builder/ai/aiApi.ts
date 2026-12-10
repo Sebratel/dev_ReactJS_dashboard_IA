@@ -58,7 +58,7 @@ export type AiEvent =
   | { type: 'step'; id: string; status: AiStepStatus; tool?: string; label?: string; detail?: string | null; warn?: boolean }
   // `filters`: filtros da guia que vêm junto dos widgets (servidor de antes
   // desta regra não manda).
-  | { type: 'widgets'; widgets: WidgetConfig[]; filters?: FilterConfig[]; summary: string }
+  | { type: 'widgets'; widgets: WidgetConfig[]; filters?: FilterConfig[]; tabTitle?: string; summary: string }
   | { type: 'measures'; measures: MeasureDef[]; summary: string }
   | { type: 'measureUpdates'; measures: MeasureDef[]; summary: string }
   // "Ajustar com IA": o widget escolhido, já com o ajuste (mesmo id e lugar).
@@ -136,9 +136,19 @@ export interface AiTarget {
 // `sourceKeys`: as fontes marcadas agora no painel — a pessoa pode pôr ou tirar
 // fonte no meio da conversa, e vale a partir desta mensagem. `options`: as
 // preferências deste pedido. `target`: o widget escolhido, se houver.
-export async function* streamAiTurn(conversationId: string, text: string, dashboardMeasures: MeasureDef[] = [], sourceKeys?: string[], options?: AiRequestOptions, target?: AiTarget): AsyncGenerator<AiEvent> {
+// A guia em que os widgets do pedido vão entrar: o nome (o provisório "Nova
+// guia" a IA troca) e os filtros que a barra dela já tem (a IA não repete, e o
+// servidor só completa filtros numa guia sem nenhum — ver sanitizeTab em
+// server/aiAssistant.mjs).
+export interface AiTabContext {
+  label: string
+  widgets: number
+  filters: { source: string; field: string; label: string }[]
+}
+
+export async function* streamAiTurn(conversationId: string, text: string, dashboardMeasures: MeasureDef[] = [], sourceKeys?: string[], options?: AiRequestOptions, target?: AiTarget, tab?: AiTabContext): AsyncGenerator<AiEvent> {
   const res = await apiFetch(`/api/ai/conversations/${encodeURIComponent(conversationId)}/messages`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, dashboardMeasures, sourceKeys, options, target }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, dashboardMeasures, sourceKeys, options, target, tab }),
   })
   // Erro antes do stream começar (400/403/503) vem como JSON normal.
   if (!res.ok || !res.body) {

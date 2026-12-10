@@ -245,7 +245,7 @@ export const WIDGET_SCHEMA = {
     type: { type: 'string', enum: WIDGET_TYPES, description: 'Tipo do visual.' },
     title: { type: 'string', description: 'Título curto e específico, em português.' },
     subtitle: { type: 'string' },
-    content: { type: 'string', description: "Só para type='text': o texto/insight a exibir. Não use markdown." },
+    content: { type: 'string', description: "Só para type='text': o texto/insight a exibir. Pode usar **negrito** e listas com \"- \" (uma por linha); nada além disso de markdown (sem tabela, título com # ou link)." },
     source: { type: 'string', description: "Chave da fonte, exatamente como no catálogo (ex. 'Q_PROTOCOLOS_GERAL' ou 'dhub:dh_abc'). Obrigatório em tudo menos type='text'." },
     dimensions: {
       type: 'array', items: { type: 'string' },
@@ -360,9 +360,100 @@ export const PROPOSE_TOOL_SCHEMA = {
       type: 'array', items: TAB_FILTER_SCHEMA,
       description: `Filtros da guia (a barra de filtros que quem olha usa para recortar os widgets). Até ${MAX_TAB_FILTERS}. Ver as instruções sobre quando incluir.`,
     },
+    tabTitle: {
+      type: 'string',
+      description: 'Só quando a guia de destino ainda tem o nome provisório ("Nova guia"): um nome curto para ela, de 1 a 3 palavras, sobre o assunto do painel (ex.: "Manutenções", "Colaboradores"). Fora disso, deixe de fora.',
+    },
     summary: { type: 'string', description: 'Uma ou duas frases dizendo ao usuário o que você montou e por quê.' },
   },
   required: ['widgets', 'summary'],
+}
+
+// ─── Nome da guia nova ─────────────────────────────────────────────────
+// "Nova guia", "Nova guia 2"… é o nome provisório (blankTab em
+// src/features/builder/dashboardState.ts): só ele é trocado pelo da IA.
+export const MAX_TAB_TITLE = 40
+export const PROVISIONAL_TAB_RE = /^Nova guia( \d+)?$/
+
+export function cleanTabTitle(raw) {
+  const s = String(raw ?? '').replace(/\s+/g, ' ').trim().replace(/^["“'«]+|["”'»]+$/g, '').trim()
+  if (!s || PROVISIONAL_TAB_RE.test(s)) return null
+  return s.length > MAX_TAB_TITLE ? s.slice(0, MAX_TAB_TITLE).trim() : s
+}
+
+// ─── Filtros da guia escolhidos pelo servidor ─────────────────────────
+// As instruções pedem filtros num conjunto de widgets, mas o modelo pode
+// esquecer. Quando esquece, eles saem do que os widgets já usam: as
+// categorias pelas quais eles cortam (as mais usadas primeiro) e, se TODOS os
+// eixos de tempo usam a mesma data, um período nela. Datas diferentes
+// (admissão × demissão) não ganham período: recortaria errado metade dos
+// widgets. Sempre da fonte que a maioria dos widgets usa.
+export const AUTO_FILTER_MIN_WIDGETS = 3
+const CUT_HINT = /(status|situa|tipo|equipe|time|setor|cidade|munic|base|unidade|regi|canal|categoria|cargo|plano|segmento|motivo|prioridade|origem|filial|departamento|classifica)/i
+
+function prettyFieldLabel(key) {
+  const s = String(key).replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+  return s ? s[0].toUpperCase() + s.slice(1) : String(key)
+}
+
+function periodLabel(key) {
+  const m = /^(?:data|dt|date)[\s_]*(?:de|do|da)?[\s_]+(.+)$/i.exec(String(key).trim())
+  return m ? `Período de ${m[1].replace(/_+/g, ' ').trim().toLowerCase()}` : `Período (${prettyFieldLabel(key)})`
+}
+
+export function autoTabFilters(widgets, sources, max = 3) {
+  const count = new Map()
+  for (const w of widgets) if (w?.source) count.set(w.source, (count.get(w.source) ?? 0) + 1)
+  const main = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+  const source = sources.find((s) => s.key === main)
+  if (!source) return []
+  const fieldOf = (k) => source.fields.find((f) => f.key === k)
+  const isCut = (f) => !!f && f.kind !== 'number' && f.kind !== 'date' && !f.highCardinality
+  const used = new Map()
+  const dates = new Set()
+  for (const w of widgets) {
+    if (w?.source !== source.key) continue
+    const dims = [...(w.dimensions ?? []), w.legendDimension, ...(w.matrixRows ?? []), ...(w.matrixColumns ?? [])].filter(Boolean)
+    for (const d of dims) {
+      const bucket = BUCKET_RE.exec(String(d))
+      const f = fieldOf(bucket ? bucket[2] : String(d))
+      if (bucket && f?.kind === 'date') dates.add(f.key)
+      else if (isCut(f)) used.set(f.key, (used.get(f.key) ?? 0) + 1)
+    }
+  }
+  let cuts = [...used.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k)
+  // Os widgets quase não cortam por categoria (só KPIs e séries no tempo):
+  // completa com as categorias do catálogo que têm cara de recorte.
+  if (cuts.length < 2) {
+    const extra = source.fields
+      .filter((f) => isCut(f) && !cuts.includes(f.key) && CUT_HINT.test(f.key) && (f.sampleValues?.length ?? 0) >= 2)
+      .map((f) => f.key)
+    cuts = [...cuts, ...extra]
+  }
+  const out = cuts.slice(0, max).map((k) => ({ source: source.key, field: k, label: prettyFieldLabel(k) }))
+  if (dates.size === 1) {
+    const [d] = dates
+    out.push({ source: source.key, field: d, label: periodLabel(d) })
+  }
+  return out.slice(0, MAX_TAB_FILTERS)
+}
+
+// ─── KPI de taxa com o "%" da medida ──────────────────────────────────
+// O "%" de um KPI vem da medida nomeada que ele usa (measureRef — ver KpiBody
+// em WidgetRenderer.tsx). Se a IA criou a medida "Taxa X" marcada como
+// percentual e montou o KPI com a MESMA conta escrita à mão (média do mesmo
+// campo, mesma fonte), o card saía sem o "%". Aqui o KPI passa a usar a
+// medida — só quando a conta é idêntica (sem filtro fixo nem janela de data
+// de nenhum dos lados), então o número não muda.
+export function linkPercentMeasures(widgets, measures) {
+  const pct = (measures ?? []).filter((m) => m?.kind === 'simple' && m.format === 'percent' && !m.dateWindow && !m.filters?.length)
+  if (!pct.length) return widgets
+  return widgets.map((w) => {
+    const m = w?.measure
+    if (w?.type !== 'kpi' || !m || m.measureRef || w.dimensions?.length || w.widgetFilters?.length) return w
+    const hit = pct.find((d) => d.source === w.source && d.agg === m.agg && (d.field ?? '') === (m.field ?? ''))
+    return hit ? { ...w, measure: { ...m, measureRef: hit.id } } : w
+  })
 }
 
 // Valida os filtros da guia contra o catálogo REAL — mesma barreira de acesso

@@ -20,7 +20,7 @@ import {
 import type { DashboardTab, TabLockInfo } from '@/features/workspace/types'
 import { filterKey, useAiChatStore, type AutoSaveResult, type ChatTurn } from './ai/aiChatStore'
 import {
-  blankTab, mergeMeasureList, placeWidgets, tabContent, toDashboardState,
+  PROVISIONAL_TAB_RE, blankTab, mergeMeasureList, placeWidgets, tabContent, toDashboardState, uniqueTabLabel,
   type DashboardState, type MeasureChanges,
 } from './dashboardState'
 
@@ -194,14 +194,26 @@ export function useAiAutoSave({
         const addedFilters = incomingFilters.filter((f) => !have.has(filterKey(f)))
         const repeated = incomingFilters.length - addedFilters.length
         if (repeated) result.notes!.push(repeated === 1 ? '1 filtro sugerido já existia na guia e não foi repetido.' : `${repeated} filtros sugeridos já existiam na guia e não foram repetidos.`)
+        // Guia ainda com o nome provisório ("Nova guia"): ganha o nome que a IA
+        // deu ao assunto. Nome é estrutura da dashboard — só quem a gerencia.
+        const title = turn.proposal?.tabTitle?.trim()
+        const renameTo = canManage && title && PROVISIONAL_TAB_RE.test(target.label)
+          ? uniqueTabLabel(title, d.tabs, target.id) || null
+          : null
         if (placed.length || addedFilters.length) {
           const isNew = !snapshot().savedDashboard?.tabs.some((t) => t.id === target!.id)
           await commitTab(target.id, (t) => {
             const inTab = new Set(t.filters.map(filterKey))
-            return { ...t, widgets: [...t.widgets, ...placed], filters: [...t.filters, ...addedFilters.filter((f) => !inTab.has(filterKey(f)))] }
+            return {
+              ...t,
+              ...(renameTo && PROVISIONAL_TAB_RE.test(t.label) ? { label: renameTo } : {}),
+              widgets: [...t.widgets, ...placed],
+              filters: [...t.filters, ...addedFilters.filter((f) => !inTab.has(filterKey(f)))],
+            }
           }, created ?? (isNew ? target : undefined))
           result.tabId = target.id
           result.createdTab = isNew
+          if (renameTo) { result.previousTabLabel = target.label; result.renamedTabTo = renameTo }
           setActiveTabId(target.id)
         }
         result.widgetIds = placed.map((w) => w.id)
@@ -257,8 +269,11 @@ export function useAiAutoSave({
         const filterIds = new Set(auto.filterIds ?? [])
         const { savedDashboard: s } = snapshot()
         if (s?.tabs.some((t) => t.id === auto.tabId)) {
+          // O nome que a IA deu volta a ser o provisório — se ninguém o trocou.
+          const restoreLabel = auto.previousTabLabel && auto.renamedTabTo ? auto.previousTabLabel : null
           undoneTab = await commitTab(auto.tabId, (t) => ({
             ...t,
+            ...(restoreLabel && t.label === auto.renamedTabTo ? { label: restoreLabel } : {}),
             widgets: t.widgets.filter((w) => !ids.has(w.id)),
             filters: t.filters.filter((f) => !filterIds.has(f.id)),
           }))

@@ -75,6 +75,20 @@ export function blankTab(existing: DashboardTab[]): DashboardTab {
   }
 }
 
+// O nome provisório de blankTab ("Nova guia", "Nova guia 2"…) — o único que a
+// IA troca pelo nome do assunto (ver PROVISIONAL_TAB_RE em
+// server/aiWidgetSchema.mjs, que é a mesma regra).
+export const PROVISIONAL_TAB_RE = /^Nova guia( \d+)?$/
+
+// O nome da guia, sem espaço sobrando; nome repetido ganha " 2", " 3"…
+export function uniqueTabLabel(label: string, existing: { id: string; label: string }[], selfId: string): string {
+  const base = label.replace(/\s+/g, ' ').trim()
+  const taken = new Set(existing.filter((t) => t.id !== selfId).map((t) => t.label))
+  let out = base
+  for (let n = 2; taken.has(out); n++) out = `${base} ${n}`
+  return out
+}
+
 // Cópia de uma guia pro rascunho ("Nome (cópia)"), logo depois da original.
 // Widgets ganham id novo (os comentários são pelo id do widget — a cópia não
 // herda a conversa) e as medidas continuam as mesmas (são da dashboard). O

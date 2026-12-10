@@ -10,6 +10,7 @@ import {
   type FunnelProps,
 } from 'recharts'
 import { cn } from '@/utils/cn'
+import { MiniMarkdown } from '@/components/ui/MiniMarkdown'
 import { getSourceDef } from './fieldCatalog'
 import { splitBucket, dimensionLabel } from './explainWidget'
 import { fetchWidgetData, ApiError } from './builderApi'
@@ -1537,12 +1538,15 @@ function MatrixBody({ matrix, rowFormat, columnFormat, backgroundColor, backgrou
 }
 
 // Widget de texto — conteúdo livre, sem fonte de dados nenhuma (não passa
-// por fetchWidgetData). white-space: pre-wrap preserva quebras de linha
-// digitadas no editor sem precisar de markdown.
+// por fetchWidgetData). Quebras de linha digitadas no editor continuam; o
+// negrito e as listas que a IA escreve aparecem formatados (MiniMarkdown), não
+// com os asteriscos.
 function TextBody({ content }: { content?: string }) {
   return (
     <div className="h-full overflow-y-auto scrollbar-thin px-4 py-3 text-sm text-gray-200 whitespace-pre-wrap leading-relaxed">
-      {content || <span className="text-gray-500">Sem conteúdo — edite o widget para adicionar um texto.</span>}
+      {content
+        ? <MiniMarkdown text={content} />
+        : <span className="text-gray-500">Sem conteúdo — edite o widget para adicionar um texto.</span>}
     </div>
   )
 }

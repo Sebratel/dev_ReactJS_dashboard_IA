@@ -15,7 +15,7 @@ import { persist, type PersistStorage, type StorageValue } from 'zustand/middlew
 import { useAuthStore } from '@/store/authStore'
 import { AI_CHATS_KEY } from '@/store/sessionScopedStorage'
 import type { FilterConfig, MeasureDef, WidgetConfig } from '../types'
-import { endAiConversation, startAiConversation, streamAiTurn, ApiError, DEFAULT_AI_OPTIONS, type AiEvent, type AiRequestOptions, type AiStatus, type AiStep, type AiTarget, type ResumeMessage } from './aiApi'
+import { endAiConversation, startAiConversation, streamAiTurn, ApiError, DEFAULT_AI_OPTIONS, type AiEvent, type AiRequestOptions, type AiStatus, type AiStep, type AiTabContext, type AiTarget, type ResumeMessage } from './aiApi'
 
 // Teto de etapas guardadas por resposta: um turno tem ~14 idas, mas a conversa
 // mora no sessionStorage, e um laço de recusas não deve enchê-lo.
@@ -66,7 +66,8 @@ export interface ChatTurn {
   // `filters`: filtros da guia, que entram junto dos widgets.
   // `applied` só aparece em conversas de antes do salvar sozinho: era o
   // "Adicionar à guia" que já tinha sido clicado.
-  proposal?: { widgets: WidgetConfig[]; filters?: FilterConfig[]; summary: string; applied?: boolean }
+  // `tabTitle`: o nome que a IA deu à guia — só troca o provisório "Nova guia".
+  proposal?: { widgets: WidgetConfig[]; filters?: FilterConfig[]; tabTitle?: string; summary: string; applied?: boolean }
   // Mesma ideia, pra uma proposta de MEDIDA nova (propose_measures)...
   measureProposal?: { measures: MeasureDef[]; summary: string; applied?: boolean }
   // ...e pra ATUALIZAÇÃO de medidas já existentes (update_measures).
@@ -85,6 +86,8 @@ export interface AutoSaveResult {
   createdTab?: boolean      // a guia nasceu com eles (o Desfazer a remove, se ficar vazia)
   widgetIds?: string[]
   filterIds?: string[]      // filtros da guia que a resposta criou (os repetidos ficam de fora)
+  previousTabLabel?: string // nome provisório que a guia tinha antes de a IA renomeá-la
+  renamedTabTo?: string     // o nome que a IA deu (o Desfazer só volta se ele ainda for esse)
   measuresDone?: boolean    // medidas já gravadas (uma nova tentativa só refaz os widgets)
   measureIds?: string[]     // medidas novas criadas
   previousMeasures?: MeasureDef[] // como estavam as medidas que a IA ajustou
@@ -127,7 +130,7 @@ interface AiChatState {
   setSources: (key: string, sourceKeys: string[]) => void
   setOptions: (key: string, options: AiRequestOptions) => void
   setFocus: (key: string, focus: AiFocus | null) => void
-  send: (args: { key: string; folderId: string; text: string; dashboardMeasures: MeasureDef[]; tabId?: string; target?: AiTarget }) => Promise<void>
+  send: (args: { key: string; folderId: string; text: string; dashboardMeasures: MeasureDef[]; tabId?: string; tab?: AiTabContext; target?: AiTarget }) => Promise<void>
   setAuto: (key: string, turnIndex: number, auto: AutoSaveResult) => void
   reset: (key: string) => void
   clearAll: () => void
@@ -271,6 +274,7 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
             proposal: {
               widgets: [...(t.proposal?.widgets ?? []), ...ev.widgets],
               ...(filters.length ? { filters } : {}),
+              ...(ev.tabTitle || t.proposal?.tabTitle ? { tabTitle: ev.tabTitle || t.proposal?.tabTitle } : {}),
               summary: [t.proposal?.summary, ev.summary].filter(Boolean).join(' '),
             },
           }
@@ -311,7 +315,7 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
 
     setFocus: (key, focus) => patchChat(key, { focus }),
 
-    send: async ({ key, folderId, text, dashboardMeasures, tabId, target }) => {
+    send: async ({ key, folderId, text, dashboardMeasures, tabId, tab, target }) => {
       const chat = chatOf(key)
       if (!text.trim() || chat.busy) return
       const runId = String(++runSeq)
@@ -328,7 +332,7 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
         }))
         if (!added) return
         try {
-          await consumeTurn(key, runId, streamAiTurn(conversationId, text, dashboardMeasures, chatOf(key).sourceKeys ?? undefined, chatOf(key).options, target))
+          await consumeTurn(key, runId, streamAiTurn(conversationId, text, dashboardMeasures, chatOf(key).sourceKeys ?? undefined, chatOf(key).options, target, tab))
         } catch (e) {
           if (!(e instanceof ApiError) || e.status !== 410) throw e
           // O servidor esqueceu a conversa: abre outra com o que já foi dito
@@ -336,7 +340,7 @@ export const useAiChatStore = create<AiChatState>()(persist((set, get) => {
           const current = chatOf(key)
           const started = await startAiConversation(folderId, current.sourceKeys ?? [], historyForResume(current.turns.slice(0, -2)))
           if (!patchRun(key, runId, { conversationId: started.conversationId })) return
-          await consumeTurn(key, runId, streamAiTurn(started.conversationId, text, dashboardMeasures, chatOf(key).sourceKeys ?? undefined, chatOf(key).options, target))
+          await consumeTurn(key, runId, streamAiTurn(started.conversationId, text, dashboardMeasures, chatOf(key).sourceKeys ?? undefined, chatOf(key).options, target, tab))
         }
       } catch (e) {
         patchRun(key, runId, (c) => ({

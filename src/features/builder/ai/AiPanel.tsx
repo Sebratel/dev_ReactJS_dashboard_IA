@@ -22,10 +22,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Sparkles, X, Send, Loader2, AlertTriangle, RotateCcw, Wand2 } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { ModalPortal } from '@/components/ui/ModalPortal'
+import { MiniMarkdown } from '@/components/ui/MiniMarkdown'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { getAllSources } from '../fieldCatalog'
 import type { MeasureDef } from '../types'
-import { fetchAiStatus, ApiError, type AiTarget } from './aiApi'
+import { fetchAiStatus, ApiError, type AiTabContext, type AiTarget } from './aiApi'
 import { useAiChatStore, chatKey, EMPTY_CHAT, type AiFocus } from './aiChatStore'
 import { AiSourcePicker } from './AiSourcePicker'
 import { AiTurnResult, hasDelivery } from './AiTurnResult'
@@ -62,8 +63,9 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
   // numa fórmula nova (ver measuresText, server/aiAssistant.mjs).
   dashboardMeasures: MeasureDef[]
   // Chamado a cada pedido enviado: em que guia os widgets da resposta vão
-  // cair. Na guia de boas-vindas, cria uma guia nova (ver DashboardBuilder).
-  resolveTargetTab: () => string | null
+  // cair, e o nome e os filtros dela (vão junto do pedido). Na guia de
+  // boas-vindas, cria uma guia nova (ver DashboardBuilder).
+  resolveTargetTab: () => { tabId: string; tab: AiTabContext } | null
   // O widget escolhido como está AGORA (e os outros da guia) — null se ele
   // não existe mais.
   resolveFocusTarget: (focus: AiFocus) => AiTarget | null
@@ -133,9 +135,11 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
     }
     setFocusError(null)
     setInput('')
+    const dest = focus ? null : resolveTargetTab()
     void sendTurn({
       key, folderId, text, dashboardMeasures,
-      tabId: focus ? focus.tabId : resolveTargetTab() ?? undefined,
+      tabId: focus ? focus.tabId : dest?.tabId,
+      tab: dest?.tab,
       target: target ?? undefined,
     })
   }
@@ -352,7 +356,7 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
                     openWhenDone={!hasDelivery(turn) && !turn.text.trim()}
                   />
                 )}
-                {turn.text && <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-gray-200">{turn.text}</p>}
+                {turn.text && <MiniMarkdown text={turn.text} className="text-[11px] leading-relaxed text-gray-200" />}
                 {turn.interrupted && (
                   <p className="text-[10px] italic text-gray-500">Resposta interrompida — a conexão caiu ou a página foi recarregada enquanto ela chegava.</p>
                 )}

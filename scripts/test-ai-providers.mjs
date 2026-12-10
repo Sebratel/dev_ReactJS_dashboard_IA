@@ -510,6 +510,100 @@ console.log('\n── Retomada de conversa ──')
   ok(a.errorDetail('Corrija e chame propose_widgets de novo:\n  - filters[0]: o campo "X" não existe na fonte "a".') === 'filters[0]: o campo "X" não existe na fonte "a".', 'recusa mostra o motivo, não o "corrija e chame de novo"')
 }
 
+// ─── Guia de destino, filtros garantidos e "%" do KPI ─────────────────
+// server/aiWidgetSchema.mjs › autoTabFilters/linkPercentMeasures/cleanTabTitle
+// e server/aiAssistant.mjs › sanitizeTab. Os filtros por padrão não dependem
+// mais só do modelo; a guia "Nova guia" ganha o nome do assunto; o KPI de uma
+// taxa sai com "%".
+{
+  console.log('\n── Guia de destino, filtros garantidos e % do KPI ──')
+  const s = await import(mod('aiWidgetSchema.mjs'))
+  const a = await import(mod('aiAssistant.mjs'))
+  const C = 'dhub:colab'
+  const M = 'dhub:manut'
+  const sources = [
+    {
+      key: C, label: 'Colaboradores',
+      fields: [
+        { key: 'Base Operacional', kind: 'dimension', sampleValues: ['Ijuí', 'Santo Ângelo'] },
+        { key: 'Situação', kind: 'dimension', sampleValues: ['Ativo', 'Demitido'] },
+        { key: 'Cargo', kind: 'dimension', sampleValues: ['Técnico', 'Analista'] },
+        { key: 'Nome', kind: 'dimension', highCardinality: true },
+        { key: 'Data de admissão', kind: 'date' }, { key: 'Data de demissão', kind: 'date' },
+        { key: 'Salário', kind: 'number' },
+      ],
+    },
+    {
+      key: M, label: 'Manutenção',
+      fields: [
+        { key: 'status_reparo', kind: 'dimension', sampleValues: ['Aberto', 'Fechado', 'Em campo'] },
+        { key: 'municipio', kind: 'dimension', sampleValues: ['Ijuí', 'Panambi'] },
+        { key: 'observacao', kind: 'dimension', sampleValues: ['x', 'y'] },
+        { key: 'protocolo', kind: 'dimension', highCardinality: true },
+        { key: 'dt_abertura', kind: 'date' },
+        { key: 'ate_24h_pct', kind: 'number' }, { key: 'recorrencia_pct', kind: 'number' },
+      ],
+    },
+  ]
+  const painel = [
+    { type: 'kpi', title: 'Ativos', source: C, measure: { agg: 'count' } },
+    { type: 'bar', title: 'Por situação', source: C, dimensions: ['Situação'], measures: [{ agg: 'count' }] },
+    { type: 'pie', title: 'Situação', source: C, dimensions: ['Situação'], measure: { agg: 'count' } },
+    { type: 'barH', title: 'Por base', source: C, dimensions: ['Base Operacional'], legendDimension: 'Situação', measures: [{ agg: 'count' }] },
+    { type: 'line', title: 'Admissões', source: C, dimensions: ['year:Data de admissão', 'month:Data de admissão'], measures: [{ agg: 'count' }] },
+  ]
+  const auto = s.autoTabFilters(painel, sources)
+  ok(auto.map((f) => f.field).join('|') === 'Situação|Base Operacional|Data de admissão',
+    'filtros saem das categorias que os widgets usam (a mais usada primeiro) + o período da data comum')
+  ok(auto[2].label === 'Período de admissão', 'o período ganha rótulo legível ("Data de admissão" → "Período de admissão")')
+  ok(s.validateTabFilters(auto, sources).length === 0, 'os filtros escolhidos passam na mesma validação dos da IA')
+  const duasDatas = [...painel, { type: 'line', title: 'Demissões', source: C, dimensions: ['month:Data de demissão'], measures: [{ agg: 'count' }] }]
+  ok(!s.autoTabFilters(duasDatas, sources).some((f) => /Data/.test(f.field)), 'datas diferentes nos eixos (admissão × demissão): sem período')
+  ok(!s.autoTabFilters([...painel, { type: 'bar', title: 'Por nome', source: C, dimensions: ['Nome'], measures: [{ agg: 'count' }] }], sources).some((f) => f.field === 'Nome'),
+    'identificador (muitos valores) nunca vira filtro')
+  const soKpis = [
+    { type: 'kpi', title: 'Fila', source: M, measure: { agg: 'count' } },
+    { type: 'kpi', title: 'SLA', source: M, measure: { agg: 'avg', field: 'ate_24h_pct' } },
+    { type: 'line', title: 'Reparos por mês', source: M, dimensions: ['month:dt_abertura'], measures: [{ agg: 'count' }] },
+    { type: 'kpi', title: 'Colab', source: C, measure: { agg: 'count' } },
+  ]
+  const autoM = s.autoTabFilters(soKpis, sources)
+  ok(autoM.every((f) => f.source === M), 'filtros na fonte que a maioria dos widgets usa')
+  ok(autoM.map((f) => f.field).join('|') === 'status_reparo|municipio|dt_abertura',
+    'widgets quase sem categoria: completa com as do catálogo que têm cara de recorte (status, município), nunca texto livre')
+  ok(autoM[2].label === 'Período de abertura', '"dt_abertura" → "Período de abertura"')
+  ok(s.autoTabFilters([{ type: 'text', title: 'x', content: 'y' }], sources).length === 0, 'sem fonte nos widgets, nenhum filtro')
+
+  const medidas = [
+    { id: 'm-sla', name: 'SLA em até 24h', kind: 'simple', source: M, agg: 'avg', field: 'ate_24h_pct', format: 'percent' },
+    { id: 'm-rec30', name: 'Recorrência 30d', kind: 'simple', source: M, agg: 'avg', field: 'recorrencia_pct', format: 'percent', dateWindow: { type: 'lastNDays', field: 'dt_abertura', n: 30 } },
+    { id: 'm-total', name: 'Total', kind: 'simple', source: M, agg: 'count' },
+  ]
+  const kpis = s.linkPercentMeasures([
+    { type: 'kpi', title: 'SLA', source: M, measure: { agg: 'avg', field: 'ate_24h_pct' } },
+    { type: 'kpi', title: 'SLA filtrado', source: M, measure: { agg: 'avg', field: 'ate_24h_pct' }, widgetFilters: [{ field: 'municipio', op: 'in', values: ['Ijuí'] }] },
+    { type: 'kpi', title: 'Recorrência', source: M, measure: { agg: 'avg', field: 'recorrencia_pct' } },
+    { type: 'kpi', title: 'Total', source: M, measure: { agg: 'count' } },
+    { type: 'bar', title: 'SLA por município', source: M, dimensions: ['municipio'], measure: { agg: 'avg', field: 'ate_24h_pct' } },
+  ], medidas)
+  ok(kpis[0].measure.measureRef === 'm-sla', 'KPI com a mesma conta de uma medida "%" passa a usar a medida (sai com "%")')
+  ok(!kpis[1].measure.measureRef, 'com filtro fixo no KPI, não liga (a medida não teria o filtro)')
+  ok(!kpis[2].measure.measureRef, 'medida com janela de data não é a mesma conta: não liga')
+  ok(!kpis[3].measure.measureRef, 'medida sem "%" não muda nada')
+  ok(!kpis[4].measure.measureRef, 'só KPI (gráfico com dimensão fica como está)')
+
+  ok(s.cleanTabTitle('  “Manutenções”  ') === 'Manutenções', 'nome da guia sem aspas nem espaço sobrando')
+  ok(s.cleanTabTitle('Nova guia 3') === null && s.cleanTabTitle('   ') === null, 'nome provisório ou vazio não conta')
+  ok(s.cleanTabTitle('x'.repeat(80)).length === s.MAX_TAB_TITLE, `nome longo é cortado em ${s.MAX_TAB_TITLE}`)
+  ok(s.PROPOSE_TOOL_SCHEMA.properties.tabTitle?.type === 'string' && !s.PROPOSE_TOOL_SCHEMA.required.includes('tabTitle'), 'propose_widgets aceita tabTitle, opcional')
+
+  const guia = a.sanitizeTab({ label: 'Nova guia 2', widgets: 3, filters: [{ source: M, field: 'municipio', label: 'Cidade' }, { lixo: true }, 'x'] })
+  ok(guia?.provisional === true && guia.widgets === 3 && guia.filters.length === 1 && guia.filters[0].label === 'Cidade',
+    'guia de destino: nome provisório reconhecido, filtros sem lixo')
+  ok(a.sanitizeTab({ label: 'Manutenções', widgets: 'x' })?.provisional === false && a.sanitizeTab({ label: 'Manutenções' }).widgets === 0, 'nome de verdade não é provisório')
+  ok(a.sanitizeTab(null) === null && a.sanitizeTab({ widgets: 2 }) === null, 'sem nome, sem guia de destino')
+}
+
 server.close()
 // Limpa a configuração de teste — só a que ESTE processo criou (se alguém
 // passou AI_CONFIG_PATH de fora, o arquivo é dele).

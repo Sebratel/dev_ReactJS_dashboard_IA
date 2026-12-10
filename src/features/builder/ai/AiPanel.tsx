@@ -262,11 +262,12 @@ export function AiPanel({ folderId, dashboardId, initialPrompt, dashboardMeasure
         <DatahubCatalogDialog
           folderId={folderId}
           onClose={() => setDatahubOpen(false)}
-          onAdded={async (sourceKey) => {
+          onAdded={async (sourceKeys) => {
             await onSourcesChanged()
             setSourcesRev((n) => n + 1)
             const current = useAiChatStore.getState().chats[key]?.sourceKeys ?? []
-            if (!current.includes(sourceKey)) setSources(key, [...current, sourceKey])
+            const fresh = sourceKeys.filter((k) => !current.includes(k))
+            if (fresh.length) setSources(key, [...current, ...fresh])
           }}
         />
       )}

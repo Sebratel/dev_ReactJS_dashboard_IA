@@ -1872,14 +1872,14 @@ export function WidgetEditorModal({ initial, newWidgetDefaults, onSave, onClose,
         <DatahubCatalogDialog
           folderId={folderId}
           onClose={() => setDatahubOpen(false)}
-          onAdded={async (sourceKey) => {
+          onAdded={async (sourceKeys) => {
             await onSourcesChanged?.()
             setSourcesRev((n) => n + 1)
-            // Widget ainda sem campo escolhido: já passa a usar o conjunto
-            // trazido. Com campos, a fonte nova só entra na lista.
+            // Widget ainda sem campo escolhido: já passa a usar o (primeiro)
+            // conjunto trazido. Com campos, as fontes novas só entram na lista.
             const empty = !draft.dimensions?.length && !draft.measure && !draft.measures?.length
               && !draft.columns?.length && !draft.matrixRows?.length
-            if (empty) switchSource(sourceKey)
+            if (empty && sourceKeys[0]) switchSource(sourceKeys[0])
           }}
         />
       )}

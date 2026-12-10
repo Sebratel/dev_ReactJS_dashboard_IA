@@ -1,11 +1,17 @@
 import { useEffect, useState } from 'react'
-import { NavLink, useLocation, useParams } from 'react-router-dom'
-import { Settings, ShieldCheck, Settings2, Folder, FolderHeart, Users, LayoutDashboard, LayoutGrid, ChevronLeft, ChevronRight, ChevronDown, Plus, Zap, BookOpen } from 'lucide-react'
+import { NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Settings, ShieldCheck, Settings2, Folder, FolderHeart, FolderPlus, Users, LayoutDashboard, ChevronLeft, ChevronRight, ChevronDown, Plus, Zap, BookOpen } from 'lucide-react'
 import { useAppStore } from '@/store/appStore'
 import { useAuthStore } from '@/store/authStore'
 import { useWorkspaceStore } from '@/store/workspaceStore'
 import { useAccessRequestsStore } from '@/store/accessRequestsStore'
 import { FolderSettingsModal } from '@/features/workspace/FolderSettingsModal'
+import { SidebarDashboardItem } from '@/features/workspace/SidebarDashboardItem'
+import { NewDashboardInline } from '@/features/workspace/NewDashboardInline'
+import { MoveDashboardDialog } from '@/features/workspace/MoveDashboardDialog'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { ApiError, deleteDashboard, duplicateDashboard, type MovedDashboard } from '@/features/workspace/workspaceApi'
+import type { WorkspaceTreeDashboard } from '@/features/workspace/types'
 import { cn } from '@/utils/cn'
 
 // O manual é de todo mundo. Configurações e Acessos são de administrador: quem
@@ -19,6 +25,10 @@ const ADMIN_NAV_ITEMS = [
 // De quanto em quanto tempo o admin vê o número de pedidos de acesso
 // pendentes ao lado de "Acessos" se atualizar sozinho.
 const PENDING_POLL_MS = 60_000
+// Quanto tempo o aviso curto do menu ("… agora está em …") fica à vista.
+const NOTICE_MS = 5_000
+
+type DashboardRef = { folderId: string; dashboard: WorkspaceTreeDashboard }
 
 export function Sidebar() {
   const { sidebarCollapsed, toggleSidebar } = useAppStore()
@@ -26,11 +36,25 @@ export function Sidebar() {
   const pendingCount = useAccessRequestsStore((s) => s.pendingCount)
   const refreshPendingCount = useAccessRequestsStore((s) => s.refreshPendingCount)
   const folders = useWorkspaceStore((s) => s.folders)
+  const refreshWorkspace = useWorkspaceStore((s) => s.refresh)
   const location = useLocation()
+  const navigate = useNavigate()
   const params = useParams<{ folderId?: string }>()
   const [dashboardsOpen, setDashboardsOpen] = useState(true)
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({})
   const [folderModal, setFolderModal] = useState<{ open: boolean; folderId: string | null }>({ open: false, folderId: null })
+  // Pasta com o campo "nova dashboard" aberto (um por vez).
+  const [creatingIn, setCreatingIn] = useState<string | null>(null)
+  const [moving, setMoving] = useState<DashboardRef | null>(null)
+  const [removing, setRemoving] = useState<DashboardRef | null>(null)
+  const [busyDashboardId, setBusyDashboardId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null)
+
+  useEffect(() => {
+    if (!notice) return
+    const id = setTimeout(() => setNotice(null), NOTICE_MS)
+    return () => clearTimeout(id)
+  }, [notice])
 
   // Sempre abre a pasta da dashboard atual — assim navegar por link direto
   // (ou recarregar a página) já mostra o item ativo expandido.
@@ -46,7 +70,64 @@ export function Sidebar() {
   }, [isAdmin, refreshPendingCount])
 
   const toggleFolder = (id: string) => setOpenFolders((prev) => ({ ...prev, [id]: !prev[id] }))
+  const openFolder = (id: string) => setOpenFolders((prev) => (prev[id] ? prev : { ...prev, [id]: true }))
   const bottomNavItems = isAdmin ? [MANUAL_NAV_ITEM, ...ADMIN_NAV_ITEMS] : [MANUAL_NAV_ITEM]
+  const dashboardPath = (folderId: string, dashboardId: string) => `/dashboard/${folderId}/${dashboardId}`
+  const isOpenNow = (ref: DashboardRef) => location.pathname === dashboardPath(ref.folderId, ref.dashboard.id)
+
+  const startCreating = (folderId: string) => {
+    openFolder(folderId)
+    setCreatingIn(folderId)
+  }
+
+  // Criou: entra nela, que já nasce com o convite da IA.
+  const finishCreating = async (folderId: string, created: { id: string; name: string } | null) => {
+    setCreatingIn(null)
+    if (!created) return
+    await refreshWorkspace()
+    navigate(dashboardPath(folderId, created.id))
+  }
+
+  // A cópia nasce logo abaixo e já abre.
+  const duplicate = async (ref: DashboardRef) => {
+    setBusyDashboardId(ref.dashboard.id)
+    try {
+      const copy = await duplicateDashboard(ref.folderId, ref.dashboard.id)
+      await refreshWorkspace()
+      navigate(dashboardPath(ref.folderId, copy.id))
+    } catch (e) {
+      setNotice({ text: e instanceof ApiError ? e.message : 'Não foi possível duplicar.', error: true })
+    } finally {
+      setBusyDashboardId(null)
+    }
+  }
+
+  const remove = async (ref: DashboardRef) => {
+    setRemoving(null)
+    setBusyDashboardId(ref.dashboard.id)
+    try {
+      await deleteDashboard(ref.folderId, ref.dashboard.id)
+      await refreshWorkspace()
+      // Estava aberta: fica na mesma pasta (a primeira que sobrou nela); pasta
+      // vazia, vai para o início (que escolhe a dashboard da área).
+      if (isOpenNow(ref)) {
+        const sibling = useWorkspaceStore.getState().folders?.find((f) => f.id === ref.folderId)?.dashboards[0]
+        navigate(sibling ? dashboardPath(ref.folderId, sibling.id) : '/', { replace: true })
+      }
+    } catch (e) {
+      setNotice({ text: e instanceof ApiError ? e.message : 'Não foi possível remover.', error: true })
+    } finally {
+      setBusyDashboardId(null)
+    }
+  }
+
+  const moved = async (ref: DashboardRef, result: MovedDashboard) => {
+    setMoving(null)
+    await refreshWorkspace()
+    openFolder(result.folderId)
+    if (isOpenNow(ref)) navigate(dashboardPath(result.folderId, result.dashboard.id), { replace: true })
+    setNotice({ text: `“${result.dashboard.name}” agora está em “${result.folderName}”.` })
+  }
 
   return (
     // transition-[width] (não transition-all): "all" tenta transicionar
@@ -63,41 +144,56 @@ export function Sidebar() {
       </div>
 
       <nav className="flex-1 py-3 space-y-0.5 overflow-y-auto scrollbar-thin px-2">
-        <button
-          type="button"
-          onClick={() => setDashboardsOpen((v) => !v)}
-          title={sidebarCollapsed ? 'Dashboards' : undefined}
+        {/* "Nova pasta" fica ao lado do botão de abrir/fechar, não dentro dele:
+            controle dentro de controle confunde teclado e leitor de tela. */}
+        <div
           className={cn(
-            'w-full flex items-center gap-3 rounded-2xl transition-colors min-h-[44px] text-white hover:bg-app-surface',
-            sidebarCollapsed ? 'justify-center h-11 w-11 mx-auto' : 'px-3 py-2.5',
+            'flex items-center gap-1.5 rounded-2xl transition-colors min-h-[44px] text-white hover:bg-app-surface',
+            sidebarCollapsed ? 'justify-center h-11 w-11 mx-auto' : 'pr-3',
           )}
         >
-          <LayoutDashboard size={16} strokeWidth={2} className="shrink-0 text-primary" />
-          {!sidebarCollapsed && (
-            <>
+          <button
+            type="button"
+            onClick={() => setDashboardsOpen((v) => !v)}
+            title={sidebarCollapsed ? 'Dashboards' : undefined}
+            aria-expanded={dashboardsOpen}
+            className={cn('flex min-w-0 flex-1 items-center gap-3', sidebarCollapsed ? 'justify-center h-11' : 'pl-3 py-2.5')}
+          >
+            <LayoutDashboard size={16} strokeWidth={2} className="shrink-0 text-primary" />
+            {!sidebarCollapsed && (
               <div className="flex-1 flex flex-col leading-tight min-w-0 text-left">
                 <span className="text-xs font-semibold truncate">Dashboards</span>
                 <span className="text-[10px] truncate text-gray-500">Pastas e dashboards</span>
               </div>
+            )}
+          </button>
+          {!sidebarCollapsed && (
+            <>
               {isAdmin && (
-                <span
-                  role="button"
-                  tabIndex={0}
-                  onClick={(e) => { e.stopPropagation(); setFolderModal({ open: true, folderId: null }) }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); setFolderModal({ open: true, folderId: null }) } }}
+                <button
+                  type="button"
+                  aria-label="Nova pasta"
+                  onClick={() => setFolderModal({ open: true, folderId: null })}
                   title="Nova pasta"
                   className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
                 >
-                  <Plus size={12} />
-                </span>
+                  <FolderPlus size={12} />
+                </button>
               )}
-              <ChevronDown size={13} className={cn('shrink-0 transition-transform', dashboardsOpen && 'rotate-180')} />
+              <button type="button" onClick={() => setDashboardsOpen((v) => !v)} tabIndex={-1} aria-hidden="true" className="shrink-0 text-gray-500">
+                <ChevronDown size={13} className={cn('transition-transform', dashboardsOpen && 'rotate-180')} />
+              </button>
             </>
           )}
-        </button>
+        </div>
 
         {dashboardsOpen && (
           <>
+            {notice && !sidebarCollapsed && (
+              <p role="status" className={cn('mx-1 rounded-md px-2.5 py-1.5 text-[10px] leading-snug', notice.error ? 'bg-risk-critical/10 text-risk-critical' : 'bg-emerald-500/10 text-emerald-500')}>
+                {notice.text}
+              </p>
+            )}
             {(folders ?? []).length === 0 && !sidebarCollapsed && (
               <p className="px-3 py-2 text-[10px] text-gray-500">Nenhuma pasta liberada ainda.</p>
             )}
@@ -109,28 +205,44 @@ export function Sidebar() {
                 <div key={folder.id}>
                   <div
                     className={cn(
-                      'w-full flex items-center gap-1.5 rounded-2xl transition-colors min-h-[40px] text-white hover:bg-app-surface',
+                      'group/folder w-full flex items-center gap-1.5 rounded-2xl transition-colors min-h-[40px] text-white hover:bg-app-surface',
                       sidebarCollapsed ? 'justify-center h-11 w-11 mx-auto' : 'px-3 py-2',
                     )}
                   >
                     <button
                       type="button"
                       onClick={() => toggleFolder(folder.id)}
-                      title={sidebarCollapsed ? folder.name : undefined}
+                      title={sidebarCollapsed ? folder.name : folder.name.length > 18 ? folder.name : undefined}
+                      aria-expanded={isOpen}
                       className="flex-1 flex items-center gap-2.5 min-w-0"
                     >
                       <FolderIcon size={15} strokeWidth={2} className="shrink-0 text-primary" />
                       {!sidebarCollapsed && <span className="flex-1 text-left text-xs font-semibold truncate">{folder.name}</span>}
                     </button>
+                    {/* Ações da pasta só com o mouse em cima (ou o foco): o nome
+                        fica inteiro o resto do tempo. A linha "Nova dashboard"
+                        dentro da pasta aberta é o caminho sempre à vista. */}
                     {!sidebarCollapsed && folder.canManage && (
-                      <button
-                        type="button"
-                        onClick={() => setFolderModal({ open: true, folderId: folder.id })}
-                        title="Configurações da pasta"
-                        className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
-                      >
-                        <Settings2 size={12} />
-                      </button>
+                      <span className="hidden shrink-0 items-center gap-1 group-hover/folder:flex group-focus-within/folder:flex">
+                        <button
+                          type="button"
+                          onClick={() => startCreating(folder.id)}
+                          title="Nova dashboard nesta pasta"
+                          aria-label={`Nova dashboard em ${folder.name}`}
+                          className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
+                        >
+                          <Plus size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFolderModal({ open: true, folderId: folder.id })}
+                          title="Configurações da pasta"
+                          aria-label={`Configurações de ${folder.name}`}
+                          className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
+                        >
+                          <Settings2 size={12} />
+                        </button>
+                      </span>
                     )}
                     {!sidebarCollapsed && (
                       <button type="button" onClick={() => toggleFolder(folder.id)} className="shrink-0 text-gray-500">
@@ -140,26 +252,39 @@ export function Sidebar() {
                   </div>
                   {!sidebarCollapsed && isOpen && (
                     <div className="ml-4 pl-2.5 border-l border-app-border space-y-0.5 py-0.5 mb-0.5">
-                      {folder.dashboards.length === 0 && (
+                      {folder.dashboards.length === 0 && !folder.canManage && (
                         <p className="px-3 py-1.5 text-[10px] text-gray-600">Sem dashboards ainda.</p>
                       )}
                       {folder.dashboards.map((d) => {
-                        const path = `/dashboard/${folder.id}/${d.id}`
-                        const isActive = location.pathname === path
+                        const path = dashboardPath(folder.id, d.id)
+                        const ref = { folderId: folder.id, dashboard: d }
                         return (
-                          <NavLink
-                            key={d.id}
-                            to={path}
-                            className={cn(
-                              'flex items-center gap-2 rounded-xl px-3 py-1.5 text-[11px] font-medium truncate transition-colors',
-                              isActive ? 'bg-primary text-white font-bold' : 'text-white hover:bg-app-surface',
-                            )}
-                          >
-                            <LayoutGrid size={12} className="shrink-0" />
-                            {d.name}
-                          </NavLink>
+                          <div key={d.id} className={cn(busyDashboardId === d.id && 'pointer-events-none opacity-50')}>
+                            <SidebarDashboardItem
+                              folderId={folder.id}
+                              dashboard={d}
+                              path={path}
+                              active={location.pathname === path}
+                              canManage={folder.canManage}
+                              onRenamed={() => refreshWorkspace()}
+                              onMove={() => setMoving(ref)}
+                              onDuplicate={() => void duplicate(ref)}
+                              onDelete={() => setRemoving(ref)}
+                            />
+                          </div>
                         )
                       })}
+                      {creatingIn === folder.id ? (
+                        <NewDashboardInline folderId={folder.id} onDone={(created) => void finishCreating(folder.id, created)} />
+                      ) : folder.canManage && (
+                        <button
+                          type="button"
+                          onClick={() => startCreating(folder.id)}
+                          className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-[11px] font-medium text-gray-500 hover:bg-app-surface hover:text-brand-blue"
+                        >
+                          <Plus size={12} className="shrink-0" /> Nova dashboard
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -232,7 +357,30 @@ export function Sidebar() {
       </button>
 
       {folderModal.open && (
-        <FolderSettingsModal folderId={folderModal.folderId} onClose={() => setFolderModal({ open: false, folderId: null })} />
+        <FolderSettingsModal
+          folderId={folderModal.folderId}
+          onCreated={openFolder}
+          onClose={() => setFolderModal({ open: false, folderId: null })}
+        />
+      )}
+      {moving && (
+        <MoveDashboardDialog
+          folderId={moving.folderId}
+          dashboard={moving.dashboard}
+          folders={folders ?? []}
+          onMoved={(result) => void moved(moving, result)}
+          onClose={() => setMoving(null)}
+        />
+      )}
+      {removing && (
+        <ConfirmDialog
+          title="Remover dashboard"
+          message={`Remover a dashboard "${removing.dashboard.name}"? Todas as guias e widgets dentro dela serão perdidos.`}
+          confirmLabel="Remover"
+          danger
+          onConfirm={() => void remove(removing)}
+          onCancel={() => setRemoving(null)}
+        />
       )}
     </aside>
   )

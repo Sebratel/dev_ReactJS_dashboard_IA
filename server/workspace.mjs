@@ -571,6 +571,52 @@ export function duplicateDashboard(folderId, dashboardId, actorEmail, actorName)
   return copy
 }
 
+// Leva a dashboard inteira para outra pasta: guias (com o acesso de cada
+// uma), widgets, filtros, formato e medidas. Ids não mudam, então comentários
+// (pelo id do widget) e links por id seguem valendo; só o caminho da pasta
+// muda. Quem chama (POST .../move em server/index.mjs) já conferiu que a
+// pessoa gerencia as duas pastas, que ninguém está editando e que as fontes
+// valem na pasta nova.
+export function moveDashboard(fromFolderId, dashboardId, toFolderId, actorEmail) {
+  if (fromFolderId === toFolderId) throw new Error('A dashboard já está nesta pasta.')
+  const ws = loadWorkspace()
+  const from = requireFolder(ws, fromFolderId)
+  const to = requireFolder(ws, toFolderId)
+  const idx = from.dashboards.findIndex((d) => d.id === dashboardId)
+  if (idx === -1) throw new Error('Dashboard não encontrada.')
+  const [dashboard] = from.dashboards.splice(idx, 1)
+  // Entra por último na pasta nova.
+  dashboard.order = to.dashboards.reduce((max, d) => Math.max(max, (d.order ?? 0) + 1), 0)
+  dashboard.updatedBy = actorEmail
+  dashboard.updatedAt = nowIso()
+  to.dashboards.push(dashboard)
+  saveWorkspace(ws)
+  return dashboard
+}
+
+// Chaves de fonte que uma dashboard usa: toda propriedade `source` em guias
+// (widgets, consultas auxiliares, filtros) e medidas. Varre tudo de propósito,
+// para um lugar novo que passe a guardar fonte não ficar de fora.
+export function dashboardSourceKeys(dashboard) {
+  const keys = new Set()
+  const walk = (value) => {
+    if (Array.isArray(value)) { value.forEach(walk); return }
+    if (!value || typeof value !== 'object') return
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'source' && typeof v === 'string' && v) keys.add(v)
+      else walk(v)
+    }
+  }
+  walk(dashboard?.tabs)
+  walk(dashboard?.measures)
+  return [...keys]
+}
+
+// Nome da pasta como a pessoa a vê ("Meus painéis" para a própria pessoal).
+export function folderNameFor(folder, email) {
+  return folderDisplayName(folder, email)
+}
+
 export function deleteDashboard(folderId, dashboardId) {
   const ws = loadWorkspace()
   const folder = requireFolder(ws, folderId)

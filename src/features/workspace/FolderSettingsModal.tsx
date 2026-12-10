@@ -4,20 +4,25 @@
 // dashboards — criar, renomear, remover (o resto é admin-only, ver
 // server/workspace.mjs).
 import { useEffect, useState } from 'react'
-import { X, Trash2, Loader2, AlertTriangle, LayoutGrid, Plus } from 'lucide-react'
+import { X, Trash2, Loader2, AlertTriangle, LayoutGrid, Plus, Pencil, Check } from 'lucide-react'
 import { ModalPortal } from '@/components/ui/ModalPortal'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { cn } from '@/utils/cn'
 import { useAuthStore } from '@/store/authStore'
 import { useWorkspaceStore } from '@/store/workspaceStore'
 import { fetchUsers } from '@/features/access/accessApi'
-import { fetchFolder, fetchPeople, createFolder, createDashboard, updateDashboard, duplicateDashboard, deleteDashboard, deleteFolder, setFolderAccess, setFolderManagers, ApiError } from './workspaceApi'
+import { fetchFolder, fetchPeople, createFolder, updateFolder, createDashboard, updateDashboard, duplicateDashboard, deleteDashboard, deleteFolder, setFolderAccess, setFolderManagers, ApiError } from './workspaceApi'
 import type { Folder, WorkspaceTreeDashboard } from './types'
 import { FolderPeople, type KnownUsers } from './FolderPeopleControls'
 import { DashboardRow } from './DashboardRow'
 import { inputCls } from './folderStyles'
 
-export function FolderSettingsModal({ folderId, onClose }: { folderId: string | null; onClose: () => void }) {
+export function FolderSettingsModal({ folderId, onClose, onCreated }: {
+  folderId: string | null
+  onClose: () => void
+  // Pasta recém-criada: o menu lateral já a mostra aberta.
+  onCreated?: (folderId: string) => void
+}) {
   const isAdmin = useAuthStore((s) => s.isAdmin)
   const treeFolders = useWorkspaceStore((s) => s.folders)
   const refreshWorkspace = useWorkspaceStore((s) => s.refresh)
@@ -83,7 +88,8 @@ export function FolderSettingsModal({ folderId, onClose }: { folderId: string | 
     setCreating(true)
     try {
       const created = await createFolder({ name: trimmed })
-      refreshWorkspace()
+      await refreshWorkspace()
+      onCreated?.(created.id)
       setCurrentId(created.id) // transiciona pro modo edição da pasta recém-criada
     } catch (e) {
       alert(e instanceof ApiError ? e.message : 'Falha ao criar pasta.')
@@ -209,6 +215,11 @@ export function FolderSettingsModal({ folderId, onClose }: { folderId: string | 
                 </button>
               </div>
             )}
+            {!currentId && (
+              <p className="text-[11px] leading-snug text-gray-500">
+                Pasta é o setor: define quem entra. Depois de criar, escolha as pessoas aqui e crie as dashboards pelo <strong className="font-semibold text-gray-400">+</strong> ao lado da pasta, no menu.
+              </p>
+            )}
 
             {currentId && loading && !fullFolder && (
               <div className="flex items-center gap-2 text-xs text-gray-400"><Loader2 size={13} className="animate-spin" /> Carregando…</div>
@@ -219,7 +230,18 @@ export function FolderSettingsModal({ folderId, onClose }: { folderId: string | 
 
             {currentId && name && (
               <>
-                <p className="text-xs font-semibold text-gray-100">{name}</p>
+                {isAdmin && !treeFolder?.personal && fullFolder ? (
+                  <FolderNameField
+                    name={name}
+                    onSave={async (next) => {
+                      const saved = await updateFolder(fullFolder.id, { name: next })
+                      setFullFolder({ ...fullFolder, name: saved.name })
+                      await refreshWorkspace()
+                    }}
+                  />
+                ) : (
+                  <p className="text-xs font-semibold text-gray-100">{name}</p>
+                )}
 
                 {canSeePeople && fullFolder && (
                   <FolderPeople key={fullFolder.id} folder={fullFolder} known={known} onSave={savePeople} mode={ownPersonal ? 'share' : 'admin'} />
@@ -281,5 +303,66 @@ export function FolderSettingsModal({ folderId, onClose }: { folderId: string | 
         />
       )}
     </ModalPortal>
+  )
+}
+
+// Nome da pasta de setor, com lápis para renomear (administrador). Enter
+// salva, Esc desiste; o erro do servidor aparece logo abaixo.
+function FolderNameField({ name, onSave }: { name: string; onSave: (name: string) => Promise<void> }) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(name)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const save = async () => {
+    const next = value.trim().replace(/\s+/g, ' ')
+    if (!next) { setError('Dê um nome à pasta.'); return }
+    if (next === name) { setEditing(false); return }
+    setSaving(true)
+    setError(null)
+    try {
+      await onSave(next)
+      setEditing(false)
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Não foi possível renomear a pasta.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (!editing) {
+    return (
+      <div className="flex items-center gap-1.5">
+        <p className="text-xs font-semibold text-gray-100">{name}</p>
+        <button type="button" onClick={() => { setValue(name); setError(null); setEditing(true) }} title="Renomear pasta" aria-label="Renomear pasta" className="text-gray-500 hover:text-brand-blue">
+          <Pencil size={11} />
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-1.5">
+        <input
+          autoFocus
+          value={value}
+          maxLength={80}
+          aria-label="Nome da pasta"
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void save()
+            if (e.key === 'Escape') { e.stopPropagation(); setEditing(false) }
+          }}
+          className={cn(inputCls, 'flex-1 py-1')}
+        />
+        <button type="button" onClick={() => void save()} disabled={saving} title="Salvar nome" aria-label="Salvar nome da pasta" className="shrink-0 text-gray-400 hover:text-emerald-400 disabled:opacity-50">
+          {saving ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+        </button>
+        <button type="button" onClick={() => setEditing(false)} disabled={saving} title="Cancelar" aria-label="Cancelar" className="shrink-0 text-gray-500 hover:text-gray-200">
+          <X size={12} />
+        </button>
+      </div>
+      {error && <p className="text-[10px] text-risk-critical">{error}</p>}
+    </div>
   )
 }

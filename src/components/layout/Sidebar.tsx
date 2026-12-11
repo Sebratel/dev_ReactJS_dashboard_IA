@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { Settings, ShieldCheck, Settings2, Folder, FolderHeart, FolderPlus, Users, LayoutDashboard, ChevronLeft, ChevronRight, ChevronDown, Plus, Zap, BookOpen } from 'lucide-react'
+import { Settings, ShieldCheck, Settings2, Folder, FolderHeart, FolderPlus, Users, LayoutDashboard, ChevronLeft, ChevronRight, ChevronDown, Plus, Zap, BookOpen, Pencil, Trash2 } from 'lucide-react'
 import { useAppStore } from '@/store/appStore'
 import { useAuthStore } from '@/store/authStore'
 import { useWorkspaceStore } from '@/store/workspaceStore'
@@ -9,9 +9,11 @@ import { FolderSettingsModal } from '@/features/workspace/FolderSettingsModal'
 import { SidebarDashboardItem } from '@/features/workspace/SidebarDashboardItem'
 import { NewDashboardInline } from '@/features/workspace/NewDashboardInline'
 import { MoveDashboardDialog } from '@/features/workspace/MoveDashboardDialog'
+import { FolderNameInline } from '@/features/workspace/FolderNameInline'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { ApiError, deleteDashboard, duplicateDashboard, type MovedDashboard } from '@/features/workspace/workspaceApi'
-import type { WorkspaceTreeDashboard } from '@/features/workspace/types'
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu'
+import { ApiError, deleteDashboard, deleteFolder, duplicateDashboard, type MovedDashboard } from '@/features/workspace/workspaceApi'
+import type { WorkspaceTreeDashboard, WorkspaceTreeFolder } from '@/features/workspace/types'
 import { cn } from '@/utils/cn'
 
 // O manual é de todo mundo. Configurações e Acessos são de administrador: quem
@@ -49,6 +51,10 @@ export function Sidebar() {
   const [removing, setRemoving] = useState<DashboardRef | null>(null)
   const [busyDashboardId, setBusyDashboardId] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null)
+  // Pasta com o nome em edição no próprio menu, e a que espera confirmar a exclusão.
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null)
+  const [removingFolder, setRemovingFolder] = useState<WorkspaceTreeFolder | null>(null)
+  const [busyFolderId, setBusyFolderId] = useState<string | null>(null)
 
   useEffect(() => {
     if (!notice) return
@@ -129,6 +135,40 @@ export function Sidebar() {
     setNotice({ text: `“${result.dashboard.name}” agora está em “${result.folderName}”.` })
   }
 
+  // A pasta vai inteira; se a dashboard aberta estava nela, volta ao início.
+  const removeFolder = async (folder: WorkspaceTreeFolder) => {
+    setRemovingFolder(null)
+    setBusyFolderId(folder.id)
+    try {
+      await deleteFolder(folder.id)
+      await refreshWorkspace()
+      if (location.pathname.startsWith(`/dashboard/${folder.id}/`)) navigate('/', { replace: true })
+      setNotice({ text: `Pasta “${folder.name}” excluída.` })
+    } catch (e) {
+      setNotice({ text: e instanceof ApiError ? e.message : 'Não foi possível excluir a pasta.', error: true })
+    } finally {
+      setBusyFolderId(null)
+    }
+  }
+
+  // O "⋯" da pasta: só o que esta pessoa pode fazer nela.
+  const folderActions = (folder: WorkspaceTreeFolder): ActionMenuItem[] => [
+    ...(folder.canManage ? [{ label: 'Nova dashboard', icon: <Plus size={12} />, onSelect: () => startCreating(folder.id) }] : []),
+    ...(folder.canEdit ? [{ label: 'Renomear', icon: <Pencil size={12} />, onSelect: () => setRenamingFolderId(folder.id) }] : []),
+    ...(folder.canManage ? [{
+      label: folder.personal === 'mine' ? 'Compartilhar e organizar' : 'Configurações da pasta',
+      icon: <Settings2 size={12} />,
+      onSelect: () => setFolderModal({ open: true, folderId: folder.id }),
+    }] : []),
+    ...(folder.canEdit ? [{
+      label: folder.canDelete ? 'Excluir pasta' : 'Excluir (é a sua única pasta)',
+      icon: <Trash2 size={12} />,
+      onSelect: () => setRemovingFolder(folder),
+      danger: true,
+      disabled: !folder.canDelete,
+    }] : []),
+  ]
+
   return (
     // transition-[width] (não transition-all): "all" tenta transicionar
     // também o background-color, e quando a mudança de cor vem de uma
@@ -169,17 +209,16 @@ export function Sidebar() {
           </button>
           {!sidebarCollapsed && (
             <>
-              {isAdmin && (
-                <button
-                  type="button"
-                  aria-label="Nova pasta"
-                  onClick={() => setFolderModal({ open: true, folderId: null })}
-                  title="Nova pasta"
-                  className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
-                >
-                  <FolderPlus size={12} />
-                </button>
-              )}
+              {/* Todo mundo cria as próprias pastas; o admin também as de setor. */}
+              <button
+                type="button"
+                aria-label="Nova pasta"
+                onClick={() => setFolderModal({ open: true, folderId: null })}
+                title="Nova pasta"
+                className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
+              >
+                <FolderPlus size={12} />
+              </button>
               <button type="button" onClick={() => setDashboardsOpen((v) => !v)} tabIndex={-1} aria-hidden="true" className="shrink-0 text-gray-500">
                 <ChevronDown size={13} className={cn('transition-transform', dashboardsOpen && 'rotate-180')} />
               </button>
@@ -201,8 +240,19 @@ export function Sidebar() {
               const isOpen = !!openFolders[folder.id]
               // Pasta pessoal (ver server/workspace.mjs): a própria e as compartilhadas comigo.
               const FolderIcon = folder.personal === 'mine' ? FolderHeart : folder.personal === 'shared' ? Users : Folder
+              const actions = folderActions(folder)
               return (
-                <div key={folder.id}>
+                <div key={folder.id} className={cn(busyFolderId === folder.id && 'pointer-events-none opacity-50')}>
+                  {renamingFolderId === folder.id && !sidebarCollapsed ? (
+                    <FolderNameInline
+                      folderId={folder.id}
+                      name={folder.name}
+                      onDone={async (renamed) => {
+                        if (renamed) await refreshWorkspace()
+                        setRenamingFolderId(null)
+                      }}
+                    />
+                  ) : (
                   <div
                     className={cn(
                       'group/folder w-full flex items-center gap-1.5 rounded-2xl transition-colors min-h-[40px] text-white hover:bg-app-surface',
@@ -222,26 +272,24 @@ export function Sidebar() {
                     {/* Ações da pasta só com o mouse em cima (ou o foco): o nome
                         fica inteiro o resto do tempo. A linha "Nova dashboard"
                         dentro da pasta aberta é o caminho sempre à vista. */}
-                    {!sidebarCollapsed && folder.canManage && (
-                      <span className="hidden shrink-0 items-center gap-1 group-hover/folder:flex group-focus-within/folder:flex">
-                        <button
-                          type="button"
-                          onClick={() => startCreating(folder.id)}
-                          title="Nova dashboard nesta pasta"
-                          aria-label={`Nova dashboard em ${folder.name}`}
+                    {!sidebarCollapsed && actions.length > 0 && (
+                      <span className="hidden shrink-0 items-center gap-1 group-hover/folder:flex group-focus-within/folder:flex [&:has([aria-expanded=true])]:flex">
+                        {folder.canManage && (
+                          <button
+                            type="button"
+                            onClick={() => startCreating(folder.id)}
+                            title="Nova dashboard nesta pasta"
+                            aria-label={`Nova dashboard em ${folder.name}`}
+                            className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
+                          >
+                            <Plus size={12} />
+                          </button>
+                        )}
+                        <ActionMenu
+                          label={`Ações da pasta ${folder.name}`}
+                          items={actions}
                           className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
-                        >
-                          <Plus size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setFolderModal({ open: true, folderId: folder.id })}
-                          title="Configurações da pasta"
-                          aria-label={`Configurações de ${folder.name}`}
-                          className="h-5 w-5 flex items-center justify-center rounded-md text-gray-500 hover:text-brand-blue hover:bg-brand-blue/10 shrink-0"
-                        >
-                          <Settings2 size={12} />
-                        </button>
+                        />
                       </span>
                     )}
                     {!sidebarCollapsed && (
@@ -250,6 +298,7 @@ export function Sidebar() {
                       </button>
                     )}
                   </div>
+                  )}
                   {!sidebarCollapsed && isOpen && (
                     <div className="ml-4 pl-2.5 border-l border-app-border space-y-0.5 py-0.5 mb-0.5">
                       {folder.dashboards.length === 0 && !folder.canManage && (
@@ -360,6 +409,7 @@ export function Sidebar() {
         <FolderSettingsModal
           folderId={folderModal.folderId}
           onCreated={openFolder}
+          onRequestDelete={(folder) => { setFolderModal({ open: false, folderId: null }); setRemovingFolder(folder) }}
           onClose={() => setFolderModal({ open: false, folderId: null })}
         />
       )}
@@ -370,6 +420,18 @@ export function Sidebar() {
           folders={folders ?? []}
           onMoved={(result) => void moved(moving, result)}
           onClose={() => setMoving(null)}
+        />
+      )}
+      {removingFolder && (
+        <ConfirmDialog
+          title="Excluir pasta"
+          message={removingFolder.dashboards.length > 0
+            ? `Excluir a pasta "${removingFolder.name}"? As ${removingFolder.dashboards.length} dashboard(s) dentro dela saem do menu junto, para todo mundo que tem acesso.`
+            : `Excluir a pasta "${removingFolder.name}"?`}
+          confirmLabel="Excluir"
+          danger
+          onConfirm={() => void removeFolder(removingFolder)}
+          onCancel={() => setRemovingFolder(null)}
         />
       )}
       {removing && (

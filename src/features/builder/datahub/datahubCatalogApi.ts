@@ -29,13 +29,17 @@ async function parse<T>(res: Response): Promise<T> {
   return body as T
 }
 
-export async function fetchDatahubCatalog(folderId: string): Promise<DatahubCatalog> {
-  const res = await apiFetch(`/api/datahub/catalog?folderId=${encodeURIComponent(folderId)}`)
+// `folderId` null (Configurações, administrador): sem pasta — `inFolder` vem
+// verdadeiro para todo conjunto que já é fonte aqui.
+export async function fetchDatahubCatalog(folderId: string | null): Promise<DatahubCatalog> {
+  const query = folderId ? `?folderId=${encodeURIComponent(folderId)}` : ''
+  const res = await apiFetch(`/api/datahub/catalog${query}`)
   return parse<DatahubCatalog>(res)
 }
 
 // Devolve a chave da fonte (a mesma de GET /api/sources), para já marcá-la.
-export async function attachDatahubDataset(slug: string, folderId: string): Promise<{ key: string; created: boolean }> {
+// `folderId` null: só administrador — a fonte nova vale em todas as pastas.
+export async function attachDatahubDataset(slug: string, folderId: string | null): Promise<{ key: string; created: boolean }> {
   const res = await apiFetch('/api/datahub/sources', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

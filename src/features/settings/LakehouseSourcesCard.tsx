@@ -2,23 +2,21 @@
 // do Builder, ao lado das queries SQL e das planilhas do Google.
 //
 // A ideia é consumir o dado pelo BARRAMENTO: em vez de uma query SQL batendo
-// no banco de origem, cadastra-se um dataset já publicado no Data Hub mais um
-// token de acesso. Só administrador cadastra, edita e remove (a tela de
-// Configurações inteira é de admin); o usuário Padrão usa as fontes que o
-// admin libera para as pastas dele.
+// no banco de origem, a fonte é um conjunto já publicado no Data Hub. Desde a
+// 1.6.0, fonte nova só entra pelo "Trazer do Data Hub" (DatahubCatalogDialog):
+// com o acesso de quem vê, sem token, numa pasta ou em todas. O cadastro por
+// link + token saiu da tela. Só administrador vê esta tela (Configurações
+// inteira é de admin); o usuário Padrão traz conjuntos de dentro da dashboard.
 //
-// O token é enviado uma vez e nunca volta do servidor: a tela mostra só a
-// dica ("dhub_…6T97"). Por isso, ao editar, deixar o campo de token vazio
-// mantém o token que já está salvo.
-//
-// Cada fonte escolhe COMO é lida (ReadModeChoice): direto no Data Hub — o
-// padrão das novas, sem cópia nenhuma — ou cópia local, o jeito de antes. Na
-// leitura direta não existe agenda de atualização: os painéis consultam o
-// Data Hub na hora.
+// As fontes ANTIGAS, de token, continuam editáveis. O token nunca volta do
+// servidor: a tela mostra só a dica ("dhub_…6T97"), e deixar o campo vazio ao
+// editar mantém o que está salvo. Cada uma escolhe COMO é lida
+// (ReadModeChoice): direto no Data Hub ou cópia local, o jeito de antes.
 import { useEffect, useRef, useState } from 'react'
 import {
-  Waypoints, Plus, Pencil, Trash2, Loader2, AlertTriangle, RefreshCw, FolderCog, X, Play, KeyRound, UserCheck,
+  Waypoints, Pencil, Trash2, Loader2, AlertTriangle, RefreshCw, FolderCog, X, Play, KeyRound, UserCheck, DatabaseZap,
 } from 'lucide-react'
+import { DatahubCatalogDialog } from '@/features/builder/datahub/DatahubCatalogDialog'
 import { Card } from '@/components/ui/Card'
 import { cn } from '@/utils/cn'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -28,7 +26,7 @@ import type { Folder } from '@/features/workspace/types'
 import { Toggle, RefreshControl, FolderControl, type RefreshPatch } from './SourceControls'
 import { ReadModeChoice, DirectQueryStatus } from './ReadModeChoice'
 import {
-  fetchLakehouseSources, createLakehouseSource, updateLakehouseSource, deleteLakehouseSource,
+  fetchLakehouseSources, updateLakehouseSource, deleteLakehouseSource,
   setLakehouseEnabled, setLakehouseRefresh, setLakehouseFolders, syncLakehouseSource,
   testLakehouseSource, fetchLakehouseSourceUsage, waitForSourceColumns, builderKey,
   ApiError, type LakehouseSource, type LakehousePreview, type ReadMode,
@@ -67,30 +65,30 @@ function PreviewTable({ preview }: { preview: LakehousePreview }) {
   )
 }
 
-function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
-  initial: LakehouseSource | null // null = criar nova
-  defaultBaseUrl: string
+// Só edita: fonte nova entra pelo "Trazer do Data Hub". As fontes antigas, de
+// link + token, continuam editáveis aqui (dataset, endereço, token, leitura).
+function LakehouseSourceModal({ initial, onSaved, onClose }: {
+  initial: LakehouseSource
   // Recebe a fonte já gravada: quem chama precisa do id pra esperar o ETL
   // trazer as colunas dela (ver waitForSourceColumns).
   onSaved: (saved: LakehouseSource) => void
   onClose: () => void
 }) {
-  const isEdit = !!initial
   // Acesso de quem vê: não há token nem endereço para trocar — só o nome.
-  const delegated = initial?.auth === 'user'
-  const [label, setLabel] = useState(initial?.label ?? '')
-  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? defaultBaseUrl)
-  const [datasetSlug, setDatasetSlug] = useState(initial?.datasetSlug ?? '')
+  const delegated = initial.auth === 'user'
+  const [label, setLabel] = useState(initial.label)
+  const [baseUrl, setBaseUrl] = useState(initial.baseUrl)
+  const [datasetSlug, setDatasetSlug] = useState(initial.datasetSlug)
   const [token, setToken] = useState('')
-  const [readMode, setReadMode] = useState<ReadMode>(initial?.readMode ?? 'direct')
+  const [readMode, setReadMode] = useState<ReadMode>(initial.readMode ?? 'direct')
   const [testing, setTesting] = useState(false)
   const [preview, setPreview] = useState<LakehousePreview | null>(null)
   const [testError, setTestError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
-  // Criar exige token; editar pode reusar o que já está salvo.
-  const canTest = datasetSlug.trim().length > 0 && (isEdit || token.trim().length > 0)
+  // Token vazio reusa o que já está salvo.
+  const canTest = datasetSlug.trim().length > 0
   const canSave = label.trim().length > 0 && (delegated || canTest)
 
   // Colar a URL inteira do curl no campo de dataset já preenche tudo — é como
@@ -118,7 +116,7 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
     try {
       setPreview(await testLakehouseSource({
         baseUrl, datasetSlug,
-        ...(token.trim() ? { token: token.trim() } : { id: initial?.id }),
+        ...(token.trim() ? { token: token.trim() } : { id: initial.id }),
       }))
     } catch (e) {
       setTestError(e instanceof ApiError ? e.message : 'Erro inesperado ao testar.')
@@ -132,9 +130,7 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
     setSaving(true); setSaveError(null)
     try {
       const payload = { label, baseUrl, datasetSlug, readMode, ...(token.trim() ? { token: token.trim() } : {}) }
-      const saved = delegated && initial
-        ? await updateLakehouseSource(initial.id, { label })
-        : isEdit ? await updateLakehouseSource(initial.id, payload) : await createLakehouseSource(payload)
+      const saved = await updateLakehouseSource(initial.id, delegated ? { label } : payload)
       onSaved(saved)
     } catch (e) {
       setSaveError(e instanceof ApiError ? e.message : 'Erro inesperado ao salvar.')
@@ -148,7 +144,7 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
       <div className="w-full max-w-2xl max-h-[90vh] overflow-auto rounded-2xl border border-app-border bg-app-card shadow-card-lg">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-app-border sticky top-0 bg-app-card z-10">
-          <h2 className="text-sm font-bold text-gray-100">{isEdit ? 'Editar fonte do Data Hub' : 'Nova fonte do Data Hub'}</h2>
+          <h2 className="text-sm font-bold text-gray-100">Editar fonte do Data Hub</h2>
           <button onClick={onClose} className="h-7 w-7 flex items-center justify-center rounded-lg text-gray-500 hover:text-gray-200"><X size={14} /></button>
         </div>
         {delegated ? (
@@ -197,11 +193,11 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
               value={token}
               onChange={(e) => setToken(e.target.value)}
               autoComplete="off"
-              placeholder={isEdit ? `deixe vazio para manter o token atual (${initial.tokenHint ?? '—'})` : 'dhub_…'}
+              placeholder={`deixe vazio para manter o token atual (${initial.tokenHint ?? '—'})`}
               className={cn(inputCls, 'mt-1 font-mono')}
             />
             <span className="text-[10px] text-gray-500">
-              Gerado no Data Hub, em Integrações. Fica guardado cifrado no servidor e nunca é exibido de volta — só a dica ({isEdit ? initial.tokenHint ?? '—' : 'dhub_…XXXX'}).
+              Gerado no Data Hub, em Integrações. Fica guardado cifrado no servidor e nunca é exibido de volta — só a dica ({initial.tokenHint ?? '—'}).
             </span>
           </label>
 
@@ -226,7 +222,7 @@ function LakehouseSourceModal({ initial, defaultBaseUrl, onSaved, onClose }: {
         <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-app-border sticky bottom-0 bg-app-card">
           <button onClick={onClose} className="px-3.5 py-2 rounded-lg border border-app-border text-xs text-gray-300 hover:border-app-borderLight">Cancelar</button>
           <button onClick={save} disabled={!canSave || saving} className="px-3.5 py-2 rounded-lg bg-brand-blue text-white text-xs font-semibold hover:bg-brand-blueLight disabled:opacity-50">
-            {saving ? 'Salvando…' : isEdit ? 'Salvar alterações' : 'Criar fonte'}
+            {saving ? 'Salvando…' : 'Salvar alterações'}
           </button>
         </div>
       </div>
@@ -380,11 +376,12 @@ export function LakehouseSourcesCard({ allFolders, onSourcesChanged }: {
   const isAdmin = useAuthStore((s) => s.isAdmin)
   const myEmail = useAuthStore((s) => s.user?.email ?? null)
   const [sources, setSources] = useState<LakehouseSource[] | null>(null)
-  const [defaultBaseUrl, setDefaultBaseUrl] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [editorOpen, setEditorOpen] = useState<{ open: boolean; source: LakehouseSource | null }>({ open: false, source: null })
+  // "Trazer do Data Hub" — o único jeito de cadastrar fonte (o link + token saiu).
+  const [bringOpen, setBringOpen] = useState(false)
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => void } | null>(null)
   // Enquanto o ETL busca as linhas da fonte que acabou de ser mexida. Sem isso
   // a tela ficava muda nesses segundos e parecia que nada tinha acontecido —
@@ -423,7 +420,7 @@ export function LakehouseSourcesCard({ allFolders, onSourcesChanged }: {
     let alive = true
     setLoading(true)
     fetchLakehouseSources()
-      .then((r) => { if (alive) { setSources(r.sources); setDefaultBaseUrl(r.defaultBaseUrl); setError(null) } })
+      .then((r) => { if (alive) { setSources(r.sources); setError(null) } })
       .catch((e) => { if (alive) setError(e instanceof ApiError ? e.message : 'Erro inesperado.') })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
@@ -468,17 +465,17 @@ export function LakehouseSourcesCard({ allFolders, onSourcesChanged }: {
           <h2 className="text-xs font-bold text-white uppercase tracking-wider">Data Hub (lakehouse)</h2>
         </div>
         <button
-          onClick={() => setEditorOpen({ open: true, source: null })}
-          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-app-border text-[11px] font-semibold text-gray-300 hover:border-brand-blue/50 hover:text-brand-blue"
+          onClick={() => setBringOpen(true)}
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-app-border text-[11px] font-semibold text-gray-300 hover:border-brand-blue/50 hover:text-brand-blue"
         >
-          <Plus size={11} /> Nova fonte
+          <DatabaseZap size={12} /> Trazer do Data Hub
         </button>
       </div>
 
       <p className="text-[10px] text-gray-500">
-        Consome datasets publicados no Data Hub pela API pública dele, em vez de bater direto no banco de origem. Cada
-        fonte leva o dataset e um token de acesso — o token fica cifrado no servidor e nunca é exibido de volta. Na leitura
-        direta (o padrão), os painéis consultam o Data Hub na hora e a tabela não é copiada para cá, seja qual for o tamanho.
+        Os conjuntos do Data Hub que viram fonte aqui. Cada pessoa vê com o próprio acesso de lá: quem não lê o conjunto
+        no Data Hub não vê o dado aqui. Os painéis consultam o Data Hub na hora, sem copiar a tabela. Também dá para trazer
+        conjuntos de dentro da dashboard, em "Montar com IA" ou no editor de widget.
       </p>
 
       {loading && !sources && (
@@ -490,7 +487,7 @@ export function LakehouseSourcesCard({ allFolders, onSourcesChanged }: {
 
       {sources?.length === 0 && (
         <p className="text-[11px] text-gray-500 rounded-xl border border-dashed border-app-border px-4 py-6 text-center">
-          Nenhuma fonte do Data Hub cadastrada ainda — clique em "Nova fonte" e cole o dataset e o token.
+          Nenhuma fonte do Data Hub ainda: clique em "Trazer do Data Hub" e marque os conjuntos.
         </p>
       )}
 
@@ -528,10 +525,25 @@ export function LakehouseSourcesCard({ allFolders, onSourcesChanged }: {
         </p>
       )}
 
-      {editorOpen.open && (
+      {bringOpen && (
+        <DatahubCatalogDialog
+          folderId={null}
+          destinations={[
+            { id: null, name: 'Todas as pastas' },
+            ...allFolders.map((f) => ({ id: f.id, name: f.name })),
+          ]}
+          onClose={() => setBringOpen(false)}
+          onAdded={() => {
+            // Leitura direta: as colunas já existem; só recarregar a lista e
+            // avisar o dicionário de dados.
+            setReloadKey((k) => k + 1)
+            onSourcesChanged?.()
+          }}
+        />
+      )}
+      {editorOpen.open && editorOpen.source && (
         <LakehouseSourceModal
           initial={editorOpen.source}
-          defaultBaseUrl={defaultBaseUrl}
           onSaved={(saved) => {
             setEditorOpen({ open: false, source: null })
             setReloadKey((k) => k + 1)

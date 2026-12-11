@@ -4,6 +4,19 @@
 
 ---
 
+## 11/12/2026 — Pastas: só "Meus Painéis" por padrão; criar, renomear e excluir (1.7.0)
+
+Pedido: deixar só uma pasta criada por padrão, "Meus Painéis" — as outras não precisam —, com opção de trocar o nome, excluir e criar outras. Antes: um arquivo novo nascia com a pasta "Geral"; só administrador criava, renomeava e excluía pasta (e só as de setor, escondido na engrenagem); "Meus painéis" não mudava de nome nem saía.
+
+- **Por padrão, só "Meus Painéis"** (`buildInitialWorkspace` em `server/workspace.mjs`): o arquivo novo nasce sem pasta; cada pessoa ganha a sua ao abrir o menu, como já era. A "Geral" só aparece quando há config legada para guardar. Em produção a "Geral" que já existe continua lá — o administrador a exclui pelo "⋯" se não quiser.
+- **Qualquer pessoa organiza as próprias pastas**: "Nova pasta" no menu para todo mundo (`createPersonalFolder`). A pasta é pessoal como a "Meus Painéis": fechada, a pessoa é gerente e compartilha pessoa a pessoa. O administrador escolhe no mesmo diálogo entre "Minha pasta" (padrão) e "De setor" (a de antes, que segue para escolher quem entra). Pela API, sem `kind`, admin continua criando de setor.
+- **"⋯" da pasta** (`Sidebar.tsx`, `FolderNameInline.tsx`, novo): Nova dashboard, Renomear (ali mesmo no menu; Enter salva, Esc desiste), Compartilhar e organizar / Configurações da pasta, Excluir pasta (com confirmação). Substitui a engrenagem. Renomear e excluir: o dono, na pessoal (nem o administrador mexe na de outra pessoa); o administrador, na de setor (`canEditFolder`, rota `requireFolderEditor`). O dono muda só o nome, não ícone e ordem.
+- **A última pasta pessoal não sai**: o menu mostra "Excluir (é a sua única pasta)" travado e o servidor recusa — sempre há onde criar uma dashboard. Com outra pasta, "Meus Painéis" também pode sair, e abrir o menu não a recria.
+- **Excluir não apaga**: a pasta vai inteira (dashboards, guias, acessos) para `removedFolders` no `workspace.json`, com quem excluiu e quando — volta à mão. Guia em edição barra a exclusão (409), como no mover. Auditoria: `folder.delete` com o nome e o número de dashboards.
+- **Nome**: o dono vê o nome que deu. Quem recebeu vê "Painéis de Fulano" (a padrão) ou "Projetos (de Fulano)" — com várias pastas compartilhadas pela mesma pessoa, o rótulo antigo ficaria igual para todas. O "Meus painéis" gravado antes vira "Meus Painéis" na primeira leitura (só o nome padrão exato; com backup `.bak`).
+
+Verificado: `npm run test:pastas` 42/42 (novo, API real), `test:mover` e `test:pessoal` ajustados ao nome novo, `test:all` verde, `tsc` e build ok. Ponta a ponta no navegador (API real), como pessoa Padrão e como administrador: sem "Geral", "Nova pasta" para todos, o "⋯" com as ações certas e o excluir travado na única pasta, criar, renomear, Esc sem salvar, excluir com confirmação e aviso, admin criando pasta de setor — 18/18, sem erro de JavaScript.
+
 ## 11/12/2026 — Configurações: "Trazer do Data Hub" no lugar de "Nova fonte" (1.6.0)
 
 Pedido (com print de Configurações › Data Hub): o cadastro por link + token não faz mais sentido, já que os conjuntos entram pela própria dashboard com "Trazer do Data Hub"; tirar e pôr a mesma opção ali.

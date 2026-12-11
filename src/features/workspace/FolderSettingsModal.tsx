@@ -1,8 +1,9 @@
-// Configurações de UMA pasta — aberto pelo botão de engrenagem ao lado da
-// pasta no menu lateral (não é mais uma tela própria). Admin vê tudo (acesso,
-// gerentes, remover); quem só é gerente da pasta vê apenas a lista de
-// dashboards — criar, renomear, remover (o resto é admin-only, ver
-// server/workspace.mjs).
+// Configurações de UMA pasta — aberto pelo "⋯" da pasta no menu lateral (não
+// é mais uma tela própria). Admin vê tudo numa pasta de setor (acesso,
+// gerentes, nome, excluir); o dono de uma pasta pessoal, o nome, com quem
+// compartilha e excluir; quem só é gerente vê a lista de dashboards.
+// Também cria pasta (folderId null): a pessoal de qualquer um, ou — só admin —
+// uma de setor.
 import { useEffect, useState } from 'react'
 import { X, Trash2, Loader2, AlertTriangle, LayoutGrid, Plus, Pencil, Check } from 'lucide-react'
 import { ModalPortal } from '@/components/ui/ModalPortal'
@@ -11,17 +12,19 @@ import { cn } from '@/utils/cn'
 import { useAuthStore } from '@/store/authStore'
 import { useWorkspaceStore } from '@/store/workspaceStore'
 import { fetchUsers } from '@/features/access/accessApi'
-import { fetchFolder, fetchPeople, createFolder, updateFolder, createDashboard, updateDashboard, duplicateDashboard, deleteDashboard, deleteFolder, setFolderAccess, setFolderManagers, ApiError } from './workspaceApi'
-import type { Folder, WorkspaceTreeDashboard } from './types'
+import { fetchFolder, fetchPeople, createFolder, updateFolder, createDashboard, updateDashboard, duplicateDashboard, deleteDashboard, setFolderAccess, setFolderManagers, ApiError } from './workspaceApi'
+import type { Folder, WorkspaceTreeDashboard, WorkspaceTreeFolder } from './types'
 import { FolderPeople, type KnownUsers } from './FolderPeopleControls'
 import { DashboardRow } from './DashboardRow'
 import { inputCls } from './folderStyles'
 
-export function FolderSettingsModal({ folderId, onClose, onCreated }: {
+export function FolderSettingsModal({ folderId, onClose, onCreated, onRequestDelete }: {
   folderId: string | null
   onClose: () => void
   // Pasta recém-criada: o menu lateral já a mostra aberta.
   onCreated?: (folderId: string) => void
+  // Excluir é do menu lateral (que confirma e sabe para onde navegar).
+  onRequestDelete?: (folder: WorkspaceTreeFolder) => void
 }) {
   const isAdmin = useAuthStore((s) => s.isAdmin)
   const treeFolders = useWorkspaceStore((s) => s.folders)
@@ -33,9 +36,10 @@ export function FolderSettingsModal({ folderId, onClose, onCreated }: {
   const [error, setError] = useState<string | null>(null)
   const [newName, setNewName] = useState('')
   const [creating, setCreating] = useState(false)
+  // Pasta nova: a própria (padrão, de qualquer um) ou de setor (admin).
+  const [kind, setKind] = useState<'personal' | 'sector'>('personal')
   const [newDashboard, setNewDashboard] = useState('')
   const [creatingDashboard, setCreatingDashboard] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
   const [deletingDashboardId, setDeletingDashboardId] = useState<string | null>(null)
   const [duplicatingDashboardId, setDuplicatingDashboardId] = useState<string | null>(null)
   const [dashboardToDelete, setDashboardToDelete] = useState<WorkspaceTreeDashboard | null>(null)
@@ -87,10 +91,13 @@ export function FolderSettingsModal({ folderId, onClose, onCreated }: {
     if (!trimmed) return
     setCreating(true)
     try {
-      const created = await createFolder({ name: trimmed })
+      const created = await createFolder({ name: trimmed, kind: isAdmin ? kind : 'personal' })
       await refreshWorkspace()
       onCreated?.(created.id)
-      setCurrentId(created.id) // transiciona pro modo edição da pasta recém-criada
+      // A pessoal já está pronta: fecha e deixa a pasta aberta no menu. A de
+      // setor nasce aberta a todos, então segue para escolher quem entra.
+      if (!isAdmin || kind === 'personal') { onClose(); return }
+      setCurrentId(created.id)
     } catch (e) {
       alert(e instanceof ApiError ? e.message : 'Falha ao criar pasta.')
     } finally {
@@ -179,17 +186,6 @@ export function FolderSettingsModal({ folderId, onClose, onCreated }: {
     }
   }
 
-  const confirmDeleteFolder = async () => {
-    if (!currentId) return
-    try {
-      await deleteFolder(currentId)
-      refreshWorkspace()
-      onClose()
-    } catch (e) {
-      alert(e instanceof ApiError ? e.message : 'Falha ao remover pasta.')
-    }
-  }
-
   return (
     <ModalPortal>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
@@ -200,13 +196,29 @@ export function FolderSettingsModal({ folderId, onClose, onCreated }: {
           </div>
 
           <div className="p-5 space-y-4">
+            {!currentId && isAdmin && (
+              <div className="flex gap-1" role="radiogroup" aria-label="Tipo da pasta">
+                {([
+                  { k: 'personal' as const, label: 'Minha pasta' },
+                  { k: 'sector' as const, label: 'De setor' },
+                ]).map(({ k, label }) => (
+                  <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)}
+                    className={cn('flex-1 rounded-lg border px-3 py-1.5 text-[11px] font-semibold', kind === k
+                      ? 'border-brand-blue/60 bg-brand-blue/10 text-brand-blue'
+                      : 'border-app-border text-gray-400 hover:text-gray-200')}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
             {!currentId && (
               <div className="flex items-center gap-2">
                 <input
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && handleCreateFolder()}
-                  placeholder="Nome da pasta (setor)…"
+                  placeholder={isAdmin && kind === 'sector' ? 'Nome da pasta (setor)…' : 'Nome da pasta…'}
+                  maxLength={80}
                   className={cn(inputCls, 'flex-1')}
                   autoFocus
                 />
@@ -217,7 +229,9 @@ export function FolderSettingsModal({ folderId, onClose, onCreated }: {
             )}
             {!currentId && (
               <p className="text-[11px] leading-snug text-gray-500">
-                Pasta é o setor: define quem entra. Depois de criar, escolha as pessoas aqui e crie as dashboards pelo <strong className="font-semibold text-gray-400">+</strong> ao lado da pasta, no menu.
+                {isAdmin && kind === 'sector'
+                  ? <>Pasta de setor define quem entra. Depois de criar, escolha as pessoas aqui e crie as dashboards pelo <strong className="font-semibold text-gray-400">+</strong> ao lado da pasta, no menu.</>
+                  : <>Só você vê, como a Meus Painéis — compartilhe depois, se quiser, pelo <strong className="font-semibold text-gray-400">⋯</strong> da pasta. As dashboards você cria pelo <strong className="font-semibold text-gray-400">+</strong>.</>}
               </p>
             )}
 
@@ -230,7 +244,7 @@ export function FolderSettingsModal({ folderId, onClose, onCreated }: {
 
             {currentId && name && (
               <>
-                {isAdmin && !treeFolder?.personal && fullFolder ? (
+                {treeFolder?.canEdit && fullFolder ? (
                   <FolderNameField
                     name={name}
                     onSave={async (next) => {
@@ -272,26 +286,20 @@ export function FolderSettingsModal({ folderId, onClose, onCreated }: {
                   </div>
                 </div>
 
-                {isAdmin && fullFolder && !ownPersonal && (
-                  <button onClick={() => setConfirmDelete(true)} className="flex items-center gap-1.5 text-[11px] font-semibold text-risk-critical hover:underline">
-                    <Trash2 size={11} /> Remover esta pasta
-                  </button>
+                {treeFolder?.canEdit && onRequestDelete && (
+                  treeFolder.canDelete ? (
+                    <button onClick={() => onRequestDelete(treeFolder)} className="flex items-center gap-1.5 text-[11px] font-semibold text-risk-critical hover:underline">
+                      <Trash2 size={11} /> Excluir esta pasta
+                    </button>
+                  ) : (
+                    <p className="text-[10px] text-gray-500">É a sua única pasta — para excluí-la, crie outra antes.</p>
+                  )
                 )}
               </>
             )}
           </div>
         </div>
       </div>
-      {confirmDelete && (
-        <ConfirmDialog
-          title="Remover pasta"
-          message={`Remover a pasta "${name}"? ${dashboards.length} dashboard(s) e todo o conteúdo dentro delas serão perdidos.`}
-          confirmLabel="Remover"
-          danger
-          onConfirm={confirmDeleteFolder}
-          onCancel={() => setConfirmDelete(false)}
-        />
-      )}
       {dashboardToDelete && (
         <ConfirmDialog
           title="Remover dashboard"
@@ -306,7 +314,7 @@ export function FolderSettingsModal({ folderId, onClose, onCreated }: {
   )
 }
 
-// Nome da pasta de setor, com lápis para renomear (administrador). Enter
+// Nome da pasta, com lápis para renomear (o dono da pessoal; admin na de setor). Enter
 // salva, Esc desiste; o erro do servidor aparece logo abaixo.
 function FolderNameField({ name, onSave }: { name: string; onSave: (name: string) => Promise<void> }) {
   const [editing, setEditing] = useState(false)

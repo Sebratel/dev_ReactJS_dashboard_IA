@@ -1008,7 +1008,8 @@ npm run test:ai       # 95 casos — adaptadores dos três provedores, a retomad
 npm run test:access   # 32 casos — papel no primeiro acesso, manual pendente, pedidos de acesso
 npm run test:direct   # 125 casos — leitura direta no Data Hub × cópia local, filtro por clique nos dois modos, tráfego e ETL
 npm run test:datahub  # 33 casos — acesso de quem vê: token de delegação, catálogo de cada um, trazer para a pasta, revogação
-npm run test:pessoal  # 35 casos — Meus painéis (pasta pessoal, compartilhar) e papel vindo do Data Hub
+npm run test:pessoal  # 35 casos — Meus Painéis (pasta pessoal, compartilhar) e papel vindo do Data Hub
+npm run test:pastas   # 42 casos — só "Meus Painéis" por padrão; criar, renomear e excluir as próprias pastas
 npm run test:locks    # 63 casos — bloqueio por guia, gravação guia por guia, página antiga barrada, medidas uma a uma, duplicar dashboard
 npm run test:click    # 43 casos — lógica do filtro por clique: condições, Ctrl, quem se filtra, o que acende
 ```

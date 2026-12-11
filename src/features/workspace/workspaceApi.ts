@@ -28,13 +28,14 @@ export async function fetchDashboard(folderId: string, dashboardId: string, clie
   return parse(await apiFetch(`/api/workspace/folders/${enc(folderId)}/dashboards/${enc(dashboardId)}${query}`))
 }
 
-// ─── Pastas (admin) ──────────────────────────────────────────────
+// ─── Pastas ──────────────────────────────────────────────────────
 export async function fetchFolders(): Promise<Folder[]> {
   const body = await parse<{ folders: Folder[] }>(await apiFetch('/api/workspace/folders'))
   return body.folders
 }
 
-export async function createFolder(def: { name: string; icon?: string }): Promise<Folder> {
+// Sem `kind` a pasta é pessoal (qualquer pessoa cria as suas); `sector` é de admin.
+export async function createFolder(def: { name: string; icon?: string; kind?: 'personal' | 'sector' }): Promise<Folder> {
   const body = await parse<{ folder: Folder }>(await apiFetch('/api/workspace/folders', jsonInit('POST', def)))
   return body.folder
 }

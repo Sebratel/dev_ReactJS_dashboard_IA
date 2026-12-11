@@ -57,32 +57,29 @@ function emptyFolder(id, name) {
 }
 
 // Roda uma única vez, na 1ª chamada sem `data/workspace.json` no disco.
-// Se existir uma config legada (documento único de antes desta hierarquia),
-// vira a pasta "Geral" com uma dashboard "Principal" — TODAS as guias
-// existentes são marcadas como abertas (`access: open`), pra ninguém perder
-// acesso ao que já usa hoje. Sem config legada, nasce vazio mesmo (só a
-// guia de boas-vindas), pronto pro admin organizar em pastas por setor.
+// Desde 11/12/2026 nasce SEM pasta nenhuma: a única que existe por padrão é a
+// "Meus Painéis" de cada pessoa, criada quando ela abre o menu
+// (ensurePersonalFolder). A antiga pasta "Geral" com uma "Dashboard Principal"
+// vazia sobra só quando há config legada (documento único de antes desta
+// hierarquia) — aí ela guarda o que já existia, com TODAS as guias abertas
+// (`access: open`), pra ninguém perder acesso ao que já usa hoje.
 function buildInitialWorkspace() {
   const legacy = loadLegacyDashboardConfig()
-  const folder = emptyFolder('geral', 'Geral')
+  const folders = []
   if (legacy) {
+    const folder = emptyFolder('geral', 'Geral')
     folder.dashboards.push({
       id: 'principal', name: 'Dashboard Principal', order: 0,
       createdBy: null, createdAt: nowIso(), updatedBy: null, updatedAt: null,
       tabs: legacy.tabs.map((t) => ({ ...t, access: t.access ?? { mode: 'open', view: [], edit: [] } })),
     })
+    folders.push(folder)
     logger.info('[workspace] migrado a partir de dashboard-config.json legado — guias existentes marcadas como abertas')
-  } else {
-    folder.dashboards.push({
-      id: 'principal', name: 'Dashboard Principal', order: 0,
-      createdBy: null, createdAt: nowIso(), updatedBy: null, updatedAt: null,
-      tabs: [createWelcomeTab()],
-    })
   }
   // version 2 = resolução de grade já na unidade nova (24 colunas/22px) —
   // um workspace criado do zero não precisa passar por
   // migrateGridResolution, já nasce migrado.
-  return { version: 2, folders: [folder] }
+  return { version: 2, folders }
 }
 
 // Dobra a resolução da grade (12→24 colunas, 56→22px por linha — ver
@@ -161,6 +158,21 @@ function migrateWelcomeText(ws) {
   return updated
 }
 
+// Até a 1.6 o dono via sempre o nome fixo e o arquivo guardava "Meus painéis";
+// desde a 1.7 o dono renomeia, e o nome mostrado é o gravado. Só troca o
+// padrão antigo, exatamente — nome que alguém escolheu fica como está.
+const LEGACY_PERSONAL_FOLDER_NAMES = ['Meus painéis']
+function migratePersonalFolderNames(ws) {
+  let updated = 0
+  for (const folder of ws.folders ?? []) {
+    if (folder.personalOf && LEGACY_PERSONAL_FOLDER_NAMES.includes(folder.name)) {
+      folder.name = PERSONAL_FOLDER_NAME
+      updated += 1
+    }
+  }
+  return updated
+}
+
 function loadWorkspace() {
   if (existsSync(WORKSPACE_PATH)) {
     try {
@@ -176,12 +188,14 @@ function loadWorkspace() {
         // valores baterem.
         const gridMigrated = migrateGridResolution(ws)
         const textMigrated = migrateWelcomeText(ws)
-        if (gridMigrated || textMigrated > 0) {
+        const namesMigrated = migratePersonalFolderNames(ws)
+        if (gridMigrated || textMigrated > 0 || namesMigrated > 0) {
           try { writeFileSync(`${WORKSPACE_PATH}.bak`, raw, 'utf8') } catch { /* backup é bônus, não bloqueia */ }
           saveWorkspace(ws)
           const parts = []
           if (gridMigrated) parts.push('resolução da grade dobrada (12→24 colunas)')
           if (textMigrated > 0) parts.push(`texto de boas-vindas atualizado em ${textMigrated} guia(s)`)
+          if (namesMigrated > 0) parts.push(`${namesMigrated} pasta(s) pessoal(is) com o nome "${PERSONAL_FOLDER_NAME}"`)
           logger.info(`[workspace] ${parts.join(' · ')} — backup do anterior em ${WORKSPACE_PATH}.bak`)
         }
         return ws
@@ -219,7 +233,7 @@ export function isFolderManager(folder, email) {
   return folder.managers.includes(key) || folder.personalOf === key
 }
 
-// ─── Pasta pessoal ("Meus painéis") ─────────────────────────────────────
+// ─── Pasta pessoal ("Meus Painéis") ─────────────────────────────────────
 // Desde 08/12/2026 todo mundo monta: cada pessoa ganha, ao abrir o menu pela
 // primeira vez, uma pasta só dela (`personalOf`), da qual é gerente — cria
 // dashboards, usa a IA e traz conjuntos do Data Hub com o próprio acesso.
@@ -227,7 +241,12 @@ export function isFolderManager(folder, email) {
 // abrir para a empresa continua sendo do administrador, numa pasta de setor).
 // A pasta pessoal de outra pessoa não aparece no menu de ninguém — nem de
 // administrador — a não ser que tenha sido compartilhada com ele.
-export const PERSONAL_FOLDER_NAME = 'Meus painéis'
+//
+// Desde 11/12/2026 (1.7) a pessoa organiza as próprias pastas: "Meus Painéis"
+// é só a que nasce por padrão. Ela cria outras (todas pessoais, do mesmo
+// jeito), renomeia e exclui — menos a última que sobrou, que é onde o menu
+// sempre tem lugar para uma dashboard nova.
+export const PERSONAL_FOLDER_NAME = 'Meus Painéis'
 
 export function isPersonalOwner(folder, email) {
   return !!email && !!folder?.personalOf && folder.personalOf === String(email).toLowerCase()
@@ -238,11 +257,24 @@ export function canShareFolder(folder, email) {
   return isAdmin(email) || isPersonalOwner(folder, email)
 }
 
-// Nome que a pessoa vê: a própria é "Meus painéis"; a de outro, "Painéis de Fulano".
+// Quem renomeia e exclui a pasta: o dono, se for pessoal (nem o administrador
+// mexe na pessoal de outro); o administrador, se for de setor.
+export function canEditFolder(folder, email) {
+  return folder?.personalOf ? isPersonalOwner(folder, email) : isAdmin(email)
+}
+
+function ownPersonalFolders(ws, email) {
+  return ws.folders.filter((f) => isPersonalOwner(f, email))
+}
+
+// Nome que a pessoa vê: o dono vê o nome que deu; quem recebeu, "Painéis de
+// Fulano" (a padrão) ou "Projetos (de Fulano)" — uma pessoa pode compartilhar
+// mais de uma pasta, e todas com o mesmo rótulo seriam indistinguíveis.
 function folderDisplayName(folder, email) {
   if (!folder.personalOf) return folder.name
-  if (isPersonalOwner(folder, email)) return PERSONAL_FOLDER_NAME
-  return `Painéis de ${folder.ownerName || folder.personalOf}`
+  if (isPersonalOwner(folder, email)) return folder.name || PERSONAL_FOLDER_NAME
+  const owner = folder.ownerName || folder.personalOf
+  return !folder.name || folder.name === PERSONAL_FOLDER_NAME ? `Painéis de ${owner}` : `${folder.name} (de ${owner})`
 }
 
 // Pasta pessoal aparece para o dono e para quem ele liberou; as demais seguem
@@ -272,6 +304,27 @@ export function ensurePersonalFolder(email, name) {
   ws.folders.push(folder)
   saveWorkspace(ws)
   logger.info(`[workspace] pasta pessoal criada para ${key}`)
+  return folder
+}
+
+// Pasta nova da própria pessoa: pessoal como a "Meus Painéis" (fechada, ela é
+// gerente, compartilha pessoa a pessoa) e vazia — a dashboard ela cria pelo
+// "+ Nova dashboard" da pasta. Entra depois das que ela já tem.
+export function createPersonalFolder({ name }, email, ownerName) {
+  const trimmed = String(name ?? '').trim().replace(/\s+/g, ' ')
+  if (!trimmed) throw new Error('Nome da pasta é obrigatório.')
+  if (trimmed.length > 80) throw new Error('Nome da pasta muito longo (até 80 caracteres).')
+  const key = String(email).toLowerCase()
+  const ws = loadWorkspace()
+  const mine = ownPersonalFolders(ws, key)
+  const folder = {
+    ...emptyFolder(genId('pessoal'), trimmed),
+    icon: 'Folder', order: Math.max(-1, ...mine.map((f) => f.order ?? 0)) + 1,
+    personalOf: key, ownerName: ownerName || mine[0]?.ownerName || key,
+    accessEmails: [key], managers: [key], createdBy: key,
+  }
+  ws.folders.push(folder)
+  saveWorkspace(ws)
   return folder
 }
 
@@ -334,6 +387,7 @@ export function getWorkspaceTreeForUser(email) {
   const ws = loadWorkspace()
   // A própria pasta pessoal primeiro, as de setor depois, as compartilhadas por último.
   const rank = (f) => (!f.personalOf ? 1 : isPersonalOwner(f, email) ? 0 : 2)
+  const ownCount = ownPersonalFolders(ws, email).length
   return ws.folders
     .filter((f) => listedFor(f, email))
     .sort((a, b) => rank(a) - rank(b) || a.order - b.order)
@@ -343,6 +397,9 @@ export function getWorkspaceTreeForUser(email) {
       icon: f.icon,
       personal: f.personalOf ? (isPersonalOwner(f, email) ? 'mine' : 'shared') : null,
       canManage: canManageFolder(f, email),
+      // Renomear e excluir (ver canEditFolder). A última pasta pessoal não sai.
+      canEdit: canEditFolder(f, email),
+      canDelete: canEditFolder(f, email) && !(isPersonalOwner(f, email) && ownCount <= 1),
       dashboards: [...f.dashboards]
         .sort((a, b) => a.order - b.order)
         .map((d) => ({ id: d.id, name: d.name })),
@@ -432,8 +489,9 @@ export function updateFolder(folderId, patch, actorEmail) {
   const ws = loadWorkspace()
   const folder = requireFolder(ws, folderId)
   if (patch.name !== undefined) {
-    const trimmed = patch.name.trim()
+    const trimmed = String(patch.name).trim().replace(/\s+/g, ' ')
     if (!trimmed) throw new Error('Nome da pasta é obrigatório.')
+    if (trimmed.length > 80) throw new Error('Nome da pasta muito longo (até 80 caracteres).')
     folder.name = trimmed
   }
   if (patch.icon !== undefined) folder.icon = patch.icon
@@ -444,11 +502,19 @@ export function updateFolder(folderId, patch, actorEmail) {
   return folder
 }
 
-export function deleteFolder(folderId) {
+// Excluir tira a pasta do menu de todo mundo, mas não apaga: ela vai inteira
+// (dashboards, guias, widgets, acessos) para `removedFolders` no mesmo arquivo,
+// com quem excluiu e quando. Volta à mão, se alguém se arrepender.
+export function deleteFolder(folderId, actorEmail = null) {
   const ws = loadWorkspace()
   const idx = ws.folders.findIndex((f) => f.id === folderId)
   if (idx === -1) throw new Error('Pasta não encontrada.')
+  const folder = ws.folders[idx]
+  if (folder.personalOf && ownPersonalFolders(ws, folder.personalOf).length <= 1) {
+    throw new Error('Esta é a sua única pasta. Crie outra antes de excluir esta.')
+  }
   const [removed] = ws.folders.splice(idx, 1)
+  ws.removedFolders = [...(ws.removedFolders ?? []), { ...removed, removedBy: actorEmail, removedAt: nowIso() }]
   saveWorkspace(ws)
   return removed
 }
@@ -612,7 +678,7 @@ export function dashboardSourceKeys(dashboard) {
   return [...keys]
 }
 
-// Nome da pasta como a pessoa a vê ("Meus painéis" para a própria pessoal).
+// Nome da pasta como a pessoa a vê (o dono vê o nome que deu à pessoal).
 export function folderNameFor(folder, email) {
   return folderDisplayName(folder, email)
 }

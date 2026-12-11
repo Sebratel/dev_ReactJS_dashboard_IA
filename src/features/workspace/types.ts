@@ -14,7 +14,11 @@ export interface WorkspaceTreeFolder {
   name: string
   icon?: string
   canManage: boolean // admin ou gerente desta pasta
-  // Pasta pessoal ("Meus painéis", ver server/workspace.mjs): 'mine' = a
+  // Renomear e excluir: o dono, na pessoal; o admin, na de setor. A última
+  // pasta pessoal da pessoa vem com canDelete false.
+  canEdit?: boolean
+  canDelete?: boolean
+  // Pasta pessoal ("Meus Painéis", ver server/workspace.mjs): 'mine' = a
   // própria; 'shared' = de outra pessoa, compartilhada comigo.
   personal?: 'mine' | 'shared' | null
   dashboards: WorkspaceTreeDashboard[]

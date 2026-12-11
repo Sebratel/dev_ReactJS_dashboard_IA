@@ -154,7 +154,7 @@ try {
   console.log('Pasta pessoal')
   const minha = arvore.find((f) => f.personal === 'mine')
   r = await mover(G, TERCEIRA, 'dash_so_delegada', { toFolderId: minha.id })
-  check('gerente leva para "Meus painéis"', r.status === 200 && r.body?.folderName === 'Meus painéis', JSON.stringify(r.body))
+  check('gerente leva para "Meus Painéis"', r.status === 200 && r.body?.folderName === 'Meus Painéis', JSON.stringify(r.body))
   const outraPessoal = (await get(P, '/api/workspace/tree')).body?.folders?.find((f) => f.personal === 'mine')
   r = await mover(G, minha.id, 'dash_so_delegada', { toFolderId: outraPessoal.id })
   check('… mas não para a pasta pessoal de outra pessoa', r.status === 403 || r.status === 404, String(r.status))

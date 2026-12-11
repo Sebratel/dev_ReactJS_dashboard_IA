@@ -1,5 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────
-// Todo mundo monta: pasta pessoal ("Meus painéis") e papel vindo do Data Hub.
+// Todo mundo monta: pasta pessoal ("Meus Painéis") e papel vindo do Data Hub.
 // Roda com: npm run test:pessoal
 //
 // Sobe a API REAL (scripts/lib/harness.mjs) e prova:
@@ -95,14 +95,14 @@ try {
   const viewerDh = await pelaDataHub(`leitor.dh@${D}`, { roles: ['viewer'], master: false })
   check('quem é só leitor lá entra como Padrão', viewerDh.status === 200 && viewerDh.body?.isAdmin === false, JSON.stringify(viewerDh.body))
 
-  console.log('\nPasta pessoal ("Meus painéis")')
+  console.log('\nPasta pessoal ("Meus Painéis")')
   const A = await h.entrar(ANA, { name: 'Ana Pessoal' })
   const B = await h.entrar(BRUNO, { name: 'Bruno Pessoal' })
   const C = await h.entrar(CARLA, { name: 'Carla Pessoal' })
 
   let arvA = (await get(A, '/api/workspace/tree')).body?.folders ?? []
   const minha = arvA[0]
-  check('a primeira pasta do menu é a pessoal', minha?.personal === 'mine' && minha?.name === 'Meus painéis', JSON.stringify(minha))
+  check('a primeira pasta do menu é a pessoal', minha?.personal === 'mine' && minha?.name === 'Meus Painéis', JSON.stringify(minha))
   check('… com a pessoa como gerente e um painel pronto', minha?.canManage === true && minha?.dashboards?.length === 1, JSON.stringify(minha))
   arvA = (await get(A, '/api/workspace/tree')).body?.folders ?? []
   const pessoaisAna = workspace().folders.filter((f) => f.personalOf === ANA)
@@ -114,7 +114,7 @@ try {
   const arvAdmin = (await get(ADMIN, '/api/workspace/tree')).body?.folders ?? []
   check('nem o administrador (no menu)', !arvAdmin.some((f) => f.id === minha.id) && arvAdmin[0]?.personal === 'mine')
   const listaAdmin = (await get(ADMIN, '/api/workspace/folders')).body?.folders ?? []
-  check('… nem na lista de pastas do admin (só a dele mesmo)', !listaAdmin.some((f) => f.id === minha.id) && listaAdmin.some((f) => f.personalOf === undefined && f.name === 'Meus painéis'), JSON.stringify(listaAdmin.map((f) => f.name)))
+  check('… nem na lista de pastas do admin (só a dele mesmo)', !listaAdmin.some((f) => f.id === minha.id) && listaAdmin.some((f) => f.personalOf === undefined && f.name === 'Meus Painéis'), JSON.stringify(listaAdmin.map((f) => f.name)))
 
   const novo = await enviar(A, 'POST', `/api/workspace/folders/${minha.id}/dashboards`, { name: 'Meu estudo' })
   check('a dona cria dashboard na pasta dela', novo.status === 200, JSON.stringify(novo))

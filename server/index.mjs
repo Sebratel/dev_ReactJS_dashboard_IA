@@ -43,7 +43,7 @@ import { listCommentsForWidget, addComment, deleteComment, commentCountsByWidget
 import {
   getFolder, getTab, hasFolderAccess, canManageFolder, canEditTabWidgets, canAddSourcesToFolder, canShareFolder, ensurePersonalFolder,
   getWorkspaceTreeForUser, getDashboardForUser, listFoldersFull, getFolderFull, listFolderCatalogForUser,
-  createFolder, updateFolder, deleteFolder, setFolderAccess, grantFolderAccess, setFolderManagers, listFolderMembers,
+  createFolder, createPersonalFolder, canEditFolder, updateFolder, deleteFolder, setFolderAccess, grantFolderAccess, setFolderManagers, listFolderMembers,
   createDashboard, updateDashboard, deleteDashboard, saveDashboardFull, saveTabWidgets, setTabAccess,
   findFoldersUsingQuery, getTabForUser, TabConflictError,
   saveDashboardMeasures, WorkspaceAccessError, duplicateDashboard, OutdatedClientError, getDashboardPulse,
@@ -1243,30 +1243,70 @@ app.get('/api/workspace/folders/:fid', requireAuth(), requireFolderSharer(), (re
   res.json({ folder })
 })
 
-app.post('/api/workspace/folders', requireAuth(), requireAdmin(), (req, res) => {
+// Pasta nova. Qualquer pessoa cria as PRÓPRIAS (pessoais, como a "Meus
+// Painéis"); `kind: 'sector'` cria uma de setor, e essa é só do administrador.
+// Sem `kind`, vale o de antes da 1.7: admin cria de setor (scripts e testes
+// antigos chamam assim); a tela sempre manda o tipo.
+app.post('/api/workspace/folders', requireAuth(), (req, res) => {
+  const b = req.body || {}
+  const sector = b.kind ? b.kind === 'sector' : isAdmin(req.user.email)
+  if (sector && !isAdmin(req.user.email)) return res.status(403).json({ error: 'Só administradores criam pasta de setor.' })
   try {
-    const folder = createFolder(req.body || {}, req.user.email)
-    appendAuditLog({ email: req.user.email, name: req.user.name, action: 'folder.create', target: folder.id })
+    const folder = sector
+      ? createFolder(b, req.user.email)
+      : createPersonalFolder(b, req.user.email, req.user.name)
+    appendAuditLog({ email: req.user.email, name: req.user.name, action: 'folder.create', target: folder.id, meta: { kind: sector ? 'sector' : 'personal' } })
     res.json({ ok: true, folder })
   } catch (e) {
     res.status(400).json({ error: e.message })
   }
 })
 
-app.put('/api/workspace/folders/:fid', requireAuth(), requireAdmin(), (req, res) => {
+// Renomear e excluir: o dono, na pasta pessoal; o administrador, na de setor.
+function requireFolderEditor() {
+  return (req, res, next) => {
+    const folder = getFolder(req.params.fid)
+    if (!folder) return res.status(404).json({ error: 'Pasta não encontrada.' })
+    if (!canEditFolder(folder, req.user.email)) {
+      return res.status(403).json({ error: folder.personalOf ? 'Só o dono renomeia ou exclui esta pasta.' : 'Acesso restrito a administradores.' })
+    }
+    next()
+  }
+}
+
+app.put('/api/workspace/folders/:fid', requireAuth(), requireFolderEditor(), (req, res) => {
   try {
-    const folder = updateFolder(req.params.fid, req.body || {}, req.user.email)
-    appendAuditLog({ email: req.user.email, name: req.user.name, action: 'folder.update', target: folder.id })
-    res.json({ ok: true, folder })
+    // O dono da pessoal só muda o nome; ícone e ordem seguem de administrador.
+    const b = req.body || {}
+    const patch = isAdmin(req.user.email) ? b : { name: b.name }
+    const folder = updateFolder(req.params.fid, patch, req.user.email)
+    appendAuditLog({ email: req.user.email, name: req.user.name, action: 'folder.update', target: folder.id, meta: patch.name !== undefined ? { name: folder.name } : undefined })
+    res.json({ ok: true, folder: { ...folder, name: folderNameFor(folder, req.user.email) } })
   } catch (e) {
     res.status(400).json({ error: e.message })
   }
 })
 
-app.delete('/api/workspace/folders/:fid', requireAuth(), requireAdmin(), (req, res) => {
+app.delete('/api/workspace/folders/:fid', requireAuth(), requireFolderEditor(), (req, res) => {
+  const folder = getFolder(req.params.fid)
+  // Guia aberta em edição (por outra pessoa ou por mim em outra aba) segura a
+  // pasta: excluir agora jogaria fora o que está sendo montado.
+  const viewer = { email: req.user.email, clientId: normalizeClientId(req.query?.clientId) }
+  for (const dashboard of folder.dashboards) {
+    const locks = listTabLocks(folder.id, dashboard.id, viewer)
+    const lockedTabId = Object.keys(locks)[0]
+    if (!lockedTabId) continue
+    const lock = locks[lockedTabId]
+    return res.status(409).json({
+      code: 'locked',
+      error: lock.self
+        ? `Saia da edição de "${dashboard.name}" antes de excluir a pasta.`
+        : `${lock.name} está editando "${dashboard.name}" agora. Exclua quando terminar.`,
+    })
+  }
   try {
-    deleteFolder(req.params.fid)
-    appendAuditLog({ email: req.user.email, name: req.user.name, action: 'folder.delete', target: req.params.fid })
+    deleteFolder(req.params.fid, req.user.email)
+    appendAuditLog({ email: req.user.email, name: req.user.name, action: 'folder.delete', target: req.params.fid, meta: { name: folder.name, dashboards: folder.dashboards.length } })
     res.json({ ok: true })
   } catch (e) {
     res.status(400).json({ error: e.message })

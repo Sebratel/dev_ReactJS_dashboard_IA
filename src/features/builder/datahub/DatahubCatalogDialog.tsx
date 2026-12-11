@@ -1,8 +1,9 @@
 // "Trazer do Data Hub": lista o que a pessoa lê no Data Hub e põe os conjuntos
 // escolhidos nesta pasta. Marca um a um ou "Selecionar tudo" (o que a busca
-// mostra) e traz de uma vez. Substitui o link + token que alguém tinha de
-// colar em Configurações. Quem abre a dashboard depois vê com o próprio
-// acesso de lá (ver server/datahubQuery.mjs::assertViewerReads).
+// mostra) e traz de uma vez. É o único jeito de cadastrar fonte do Data Hub:
+// na dashboard (pasta fixa) e em Configurações (o administrador escolhe a
+// pasta, ou todas). Substituiu o link + token. Quem abre a dashboard depois vê
+// com o próprio acesso de lá (ver server/datahubQuery.mjs::assertViewerReads).
 import { useEffect, useMemo, useState } from 'react'
 import { Check, Database, Loader2, Plus, Search, ShieldCheck, X } from 'lucide-react'
 import { ModalPortal } from '@/components/ui/ModalPortal'
@@ -19,13 +20,18 @@ const isHere = (d: DatahubDataset) => !!d.source?.inFolder && d.source.enabled
 const isOff = (d: DatahubDataset) => !!d.source && !d.source.enabled
 const canAdd = (d: DatahubDataset) => !isHere(d) && !isOff(d)
 
-export function DatahubCatalogDialog({ folderId, onAdded, onClose }: {
-  folderId: string
+export function DatahubCatalogDialog({ folderId: initialFolderId, destinations, onAdded, onClose }: {
+  // Pasta onde os conjuntos entram. null = todas as pastas (só administrador).
+  folderId: string | null
+  // Configurações: o administrador escolhe o destino aqui (id null = "Todas
+  // as pastas"). Sem a lista, o destino é fixo (a pasta da dashboard).
+  destinations?: { id: string | null; name: string }[]
   // Chamado uma vez, com as chaves das fontes que entraram (na ordem da
   // lista): quem abriu recarrega as fontes e marca estas.
   onAdded: (sourceKeys: string[]) => Promise<void> | void
   onClose: () => void
 }) {
+  const [folderId, setFolderId] = useState<string | null>(initialFolderId)
   const [datasets, setDatasets] = useState<DatahubDataset[] | null>(null)
   const [offMessage, setOffMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -33,9 +39,17 @@ export function DatahubCatalogDialog({ folderId, onAdded, onClose }: {
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const busy = progress !== null
+  // Sem pasta, o que já é fonte aqui está "cadastrado", não "na pasta".
+  const hereLabel = folderId ? 'Na pasta' : 'Cadastrada'
 
+  // Trocar o destino relê o catálogo (o que já está naquela pasta muda) e
+  // desmarca tudo.
   useEffect(() => {
     let alive = true
+    setDatasets(null)
+    setOffMessage(null)
+    setError(null)
+    setSelected(new Set())
     fetchDatahubCatalog(folderId)
       .then((c) => {
         if (!alive) return
@@ -139,6 +153,20 @@ export function DatahubCatalogDialog({ folderId, onAdded, onClose }: {
           </div>
 
           <div className="space-y-2 border-b border-app-border px-4 py-2.5">
+            {destinations && destinations.length > 0 && (
+              <label className="flex items-center gap-2 text-[11px] text-gray-400">
+                <span className="shrink-0 font-medium">Entram em</span>
+                <select
+                  value={folderId ?? ''}
+                  onChange={(e) => setFolderId(e.target.value || null)}
+                  disabled={busy}
+                  aria-label="Pasta de destino"
+                  className="h-8 min-w-0 flex-1 rounded-md border border-app-border bg-app-surface px-2 text-[12px] text-gray-200 outline-none focus:border-brand-blue/50"
+                >
+                  {destinations.map((d) => <option key={d.id ?? ''} value={d.id ?? ''}>{d.name}</option>)}
+                </select>
+              </label>
+            )}
             <label className="flex h-9 items-center gap-1.5 rounded-md border border-app-border bg-app-surface px-2.5">
               <Search size={12} className="shrink-0 text-gray-500" />
               <input
@@ -204,7 +232,7 @@ export function DatahubCatalogDialog({ folderId, onAdded, onClose }: {
                     <span className="w-3.5 shrink-0" />
                     {body}
                     {here ? (
-                      <span className="flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] font-medium text-emerald-400"><Check size={12} /> Na pasta</span>
+                      <span className="flex h-7 shrink-0 items-center gap-1 px-2 text-[11px] font-medium text-emerald-400"><Check size={12} /> {hereLabel}</span>
                     ) : off ? (
                       <span className="h-7 shrink-0 px-2 text-[11px] leading-7 text-gray-500" title="Um administrador desativou esta fonte em Configurações">Desativada</span>
                     ) : null}
@@ -242,7 +270,7 @@ export function DatahubCatalogDialog({ folderId, onAdded, onClose }: {
                 ? `Trazendo ${progress.done} de ${progress.total}…`
                 : chosen.length
                   ? `${chosen.length} selecionado(s)${hiddenChosen ? ` · ${hiddenChosen} fora da busca` : ''}`
-                  : 'Marque os conjuntos que vão para a pasta.'}
+                  : folderId ? 'Marque os conjuntos que vão para a pasta.' : 'Marque os conjuntos que viram fonte em todas as pastas.'}
             </p>
             {chosen.length > 0 && !busy && (
               <button type="button" onClick={() => setSelected(new Set())} className="h-8 shrink-0 px-2 text-[11px] text-gray-400 hover:text-gray-200">

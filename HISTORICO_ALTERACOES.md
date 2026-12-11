@@ -4,6 +4,16 @@
 
 ---
 
+## 11/12/2026 — Configurações: "Trazer do Data Hub" no lugar de "Nova fonte" (1.6.0)
+
+Pedido (com print de Configurações › Data Hub): o cadastro por link + token não faz mais sentido, já que os conjuntos entram pela própria dashboard com "Trazer do Data Hub"; tirar e pôr a mesma opção ali.
+
+- **Configurações › Data Hub** (`LakehouseSourcesCard.tsx`): o botão "Nova fonte" (dataset + endereço + token) saiu; no lugar, "Trazer do Data Hub" abre o mesmo catálogo da dashboard, com seleção em lote. O texto do cartão explica o acesso de quem vê, sem falar de token.
+- **Destino** (`DatahubCatalogDialog.tsx`, prop `destinations`): em Configurações, o administrador escolhe onde os conjuntos entram — "Todas as pastas" (o padrão, como era o cadastro antigo) ou uma pasta. Trocar o destino relê o catálogo e desmarca; sem pasta, o que já é fonte aparece como "Cadastrada". Na dashboard, o destino continua fixo na pasta dela. O servidor já aceitava sem pasta para administrador (`POST /api/datahub/sources`); nada mudou nele.
+- **Fontes antigas, de token**: continuam listadas e editáveis (dataset, endereço, token, leitura). O modal ficou só de edição — o modo "Criar fonte" e o que só ele usava saíram.
+
+Verificado: `tsc` e `security:scan` limpos, build ok. Ponta a ponta no navegador (API real, Data Hub falso): "Nova fonte" sumiu, destino começa em "Todas as pastas" com a lista de pastas, 2 conjuntos entram sem pasta (gravados com `folderIds: null`), trocar para uma pasta mostra os dois como já nela e o terceiro entra só nela, a lista das Configurações mostra os 3, editar fonte antiga abre só o modo de edição — 13/13, sem erro de JavaScript. Servidor sem mudança.
+
 ## 10/12/2026 — "Selecionar tudo" no Data Hub e pastas organizadas no menu (1.5.0)
 
 Pedido (com prints do "Trazer do Data Hub" filtrado por "ativação" e do menu lateral): 1) opção de selecionar tudo ao trazer do Data Hub; 2) "por que tenho pastas se não tenho como pôr uma dashboard numa pasta?" — organizar a criação de pastas e de dashboards. Causa de 2: criar dashboard só existia dentro da engrenagem da pasta (Configurações da pasta › Dashboards › nome › Criar), e não havia como levar uma dashboard de uma pasta para outra.
